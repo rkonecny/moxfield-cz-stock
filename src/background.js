@@ -1,7 +1,7 @@
 /* Background script: does all shop requests for the content script (content scripts are bound by CORS). */
 'use strict';
 
-const SHOPS = { cernyrytir };
+const SHOPS = { cernyrytir, najada };
 
 browser.runtime.onMessage.addListener(async (msg) => {
   if (msg && msg.type === 'search') {

@@ -10,23 +10,39 @@
     }
   },
   "background": {
-    "scripts": ["src/match.js", "src/shops/cernyrytir.js", "src/background.js"]
+    "scripts": [
+      "src/match.js",
+      "src/shops/cernyrytir.js",
+      "src/shops/najada.js",
+      "src/background.js"
+    ]
   },
   "content_scripts": [
     {
-      "matches": ["https://moxfield.com/*"],
-      "js": ["src/content.js"],
+      "matches": [
+        "https://moxfield.com/*"
+      ],
+      "js": [
+        "src/content.js"
+      ],
       "run_at": "document_idle"
     }
   ],
-  "permissions": ["storage", "declarativeNetRequestWithHostAccess"],
+  "permissions": [
+    "storage",
+    "declarativeNetRequestWithHostAccess"
+  ],
   "host_permissions": [
     "https://eshop-api.cernyrytir.eu/*",
     "https://najada.games/*"
   ],
   "declarative_net_request": {
     "rule_resources": [
-      { "id": "cernyrytir_origin", "enabled": true, "path": "rules.json" }
+      {
+        "id": "cernyrytir_origin",
+        "enabled": true,
+        "path": "rules.json"
+      }
     ]
   }
 }

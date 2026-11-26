@@ -87,15 +87,29 @@ def main():
 
         button = None
         for _ in range(60):
-            button = m.js("const h=document.getElementById('mcz-stock-host');"
-                          "return h && h.shadowRoot.querySelector('.btn') ? h.shadowRoot.querySelector('.btn').textContent : null;")
+            button = m.js("""
+              const h = document.getElementById('mcz-stock-btn');
+              if (!h || h.classList.contains('floating')) return null;  // wait until it sits in the bar
+              const b = h.shadowRoot.querySelector('.btn').getBoundingClientRect();
+              const bar = h.parentElement.getBoundingClientRect();
+              return {text: h.shadowRoot.querySelector('.btn').textContent, inBar: true,
+                      offCenterPx: Math.round(((b.top + b.bottom) - (bar.top + bar.bottom)) / 2)};""")
             if button:
                 break
             time.sleep(0.5)
         print('button:', button)
         if not button:
-            raise SystemExit('FAIL: button not shown')
-        m.js("document.getElementById('mcz-stock-host').shadowRoot.querySelector('.btn').click();")
+            raise SystemExit('FAIL: button not shown in the deck bar')
+        if a.screenshot:
+            # Hide (not accept) Moxfield's consent dialog in this throwaway profile so the bar is visible.
+            m.js("""for (const e of document.querySelectorAll('body *')) {
+                       if (/You control your privacy/.test(e.textContent) && e.children.length &&
+                           getComputedStyle(e).position === 'fixed') e.style.display = 'none'; }""")
+            png = m.cmd('WebDriver:TakeScreenshot', {'full': False}).get('value')
+            bar_png = a.screenshot.rsplit('.', 1)[0] + '-bar.png'
+            pathlib.Path(bar_png).write_bytes(base64.b64decode(png))
+            print('screenshot:', bar_png)
+        m.js("document.getElementById('mcz-stock-btn').shadowRoot.querySelector('.btn').click();")
 
         end = time.time() + a.timeout
         state = None

@@ -1,0 +1,57 @@
+/* Najada adapter: search the catalog API and return in-stock copies in the common shape. */
+'use strict';
+
+const NAJADA_API = 'https://najada.games/api/v1/najada2/catalog/mtg-singles/';
+const NAJADA_MTG_GAME = '40e972fe-c136-4d66-b61a-89f6be0f93d5';
+const NAJADA_MAX_PAGES = 5;
+
+// "Sol Ring (V.2 - Fantastic Four)" -> "Sol Ring"; "Delver of Secrets / Insectile Aberration" -> "... // ..."
+function najadaBaseName(name) {
+  let n = (name || '').replace(/\s+\/\s+/g, ' // ');
+  while (/\s*\([^()]*\)\s*$/.test(n)) n = n.replace(/\s*\([^()]*\)\s*$/, '');
+  return n.trim();
+}
+
+const najada = {
+  id: 'najada',
+  label: 'Najada',
+
+  searchUrl(name) {
+    return 'https://www.najada.games/en/single-cards/magic-the-gathering/sell/search?q=' + encodeURIComponent(name);
+  },
+
+  // -> [{ shop, name, set, foil, condition, language, priceCzk, available }]
+  async search(name) {
+    const front = name.split(' // ')[0].trim();
+    let url = NAJADA_API + '?' + new URLSearchParams({
+      expansion__game: NAJADA_MTG_GAME, in_stock: 'true', q: front, o: 'price', limit: '100', offset: '0',
+    });
+    const out = [];
+    for (let page = 0; url && page < NAJADA_MAX_PAGES; page++) {
+      const r = await fetch(url, { headers: { accept: 'application/json' } });
+      if (r.status === 429) throw Object.assign(new Error('Najada is rate limiting'), { retry: true });
+      if (!r.ok) throw new Error('Najada: HTTP ' + r.status);
+      const data = await r.json();
+      for (const card of data.results || []) {
+        const full = card.name || '';
+        if (!nameMatches(najadaBaseName(full), name) && !nameMatches(full, name)) continue;
+        const exp = card.expansion || {};
+        for (const a of card.articles || []) {
+          if (!(a.total_availability > 0)) continue;
+          out.push({
+            shop: 'najada',
+            name: full,
+            set: (exp.short_code || '').toLowerCase(),
+            foil: !!(a.additional_properties && a.additional_properties.is_foil),
+            condition: a.condition, // NM | EX | GD | LP | PL | HP
+            language: a.language_code,
+            priceCzk: a.effective_price_czk,
+            available: a.total_availability,
+          });
+        }
+      }
+      url = data.next;
+    }
+    return out;
+  },
+};

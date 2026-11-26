@@ -100,7 +100,7 @@ throwaway profile via Marionette, loads the extension as a temporary add-on, cli
 `python3 tools/run_firefox.py [url]` opens a normal Firefox window (throwaway profile) with the extension loaded.
 3. Read deck from Moxfield, list cards in the panel.
 4. Černý rytíř adapter + matching.
-5. Najada adapter.
+5. ✅ Najada adapter (names cleaned of printing suffixes like "(V.2 - …)", "/" → "//", Art Series and tokens excluded).
 6. Totals, filters, cache, links.
 7. Sign as **unlisted** on addons.mozilla.org → permanent `.xpi` install.
 
