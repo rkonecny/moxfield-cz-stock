@@ -6,7 +6,7 @@ On a Moxfield deck page, on request, show for each card whether it is in stock
 ## User experience
 
 1. Open any deck on `moxfield.com/decks/<id>`.
-2. A floating **"CZ stock"** button appears (bottom-right corner, so it doesn't depend on Moxfield's layout).
+2. A floating **"CZ stock"** button appears (right edge, vertically centred, so it doesn't depend on Moxfield's layout).
 3. Click it → a side panel opens listing the deck's cards with one column per shop:
 
    | Qty | Card | Černý rytíř | Najada |
@@ -91,8 +91,13 @@ No build step — plain JS, loaded directly. `web-ext` (Mozilla's CLI) for runni
 
 ## Milestones
 
-1. **Skeleton:** manifest + content script that shows the button on deck pages; loads via `about:debugging`.
-2. **Prove the risky bit:** background fetch to Černý rytíř works with the Origin rule.
+1. ✅ **Skeleton:** manifest + content script that shows the button on deck pages; loads via `about:debugging`.
+2. ✅ **Prove the risky bit:** background fetch to Černý rytíř works with the Origin rule
+   (`rules.json`, declarativeNetRequest — verified in Firefox 159, 121/121 cards checked without errors).
+
+Testing: `python3 tools/ff_test.py [deck_url] [--screenshot out.png] [--show]` runs headless Firefox with a
+throwaway profile via Marionette, loads the extension as a temporary add-on, clicks the button and prints the table.
+`python3 tools/run_firefox.py [url]` opens a normal Firefox window (throwaway profile) with the extension loaded.
 3. Read deck from Moxfield, list cards in the panel.
 4. Černý rytíř adapter + matching.
 5. Najada adapter.

@@ -1,0 +1,32 @@
+{
+  "manifest_version": 3,
+  "name": "Moxfield CZ Stock",
+  "version": "0.1.0",
+  "description": "On a Moxfield deck, check stock and prices at Černý rytíř and Najada.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "{ea617dee-6864-402b-adb6-bbac1e845a96}",
+      "strict_min_version": "128.0"
+    }
+  },
+  "background": {
+    "scripts": ["src/match.js", "src/shops/cernyrytir.js", "src/background.js"]
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://moxfield.com/*"],
+      "js": ["src/content.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "permissions": ["storage", "declarativeNetRequestWithHostAccess"],
+  "host_permissions": [
+    "https://eshop-api.cernyrytir.eu/*",
+    "https://najada.games/*"
+  ],
+  "declarative_net_request": {
+    "rule_resources": [
+      { "id": "cernyrytir_origin", "enabled": true, "path": "rules.json" }
+    ]
+  }
+}
