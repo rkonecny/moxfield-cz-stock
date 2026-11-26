@@ -2,7 +2,7 @@
 
 A Firefox extension that checks, for every card in a [Moxfield](https://moxfield.com) deck, whether it is in
 stock — and for how much — at the Czech shops **[Černý rytíř](https://cernyrytir.cz)** and
-**[Najada](https://najada.games)**.
+**[Najáda](https://najada.games)**.
 
 ## Features
 
@@ -51,7 +51,7 @@ src/content.js           button and panel on moxfield.com (Shadow DOM), per-shop
 src/background.js        shop requests (on behalf of the content script) and 1-hour cache
 src/match.js             card-name normalisation and matching
 src/shops/cernyrytir.js  Černý rytíř adapter
-src/shops/najada.js      Najada adapter
+src/shops/najada.js      Najáda adapter
 icons/icon.svg           extension icon
 docs/PLAN.md             design notes, shop API details, milestones
 tools/                   Firefox test helpers (Python 3, no dependencies)
@@ -79,7 +79,7 @@ See [docs/PLAN.md](docs/PLAN.md) for design notes and details of the shop APIs.
 ## Privacy
 
 When you click **CZ stock**, the extension reads the open deck from Moxfield and sends the names of its cards
-to the Černý rytíř and Najada search APIs — nothing else, and nothing before you click. Nothing is sent to the
+to the Černý rytíř and Najáda search APIs — nothing else, and nothing before you click. Nothing is sent to the
 author or any other server. Settings and the 1-hour result cache are stored locally in the browser.
 
 The Černý rytíř API only answers requests whose `Origin` is its own web shop, so `src/rules.json` sets that header
@@ -87,7 +87,7 @@ on requests to `eshop-api.cernyrytir.eu` (declarativeNetRequest, limited to that
 
 ## Disclaimer
 
-Unofficial project, not affiliated with Moxfield, Černý rytíř or Najada. It uses the shops' public web APIs,
+Unofficial project, not affiliated with Moxfield, Černý rytíř or Najáda. It uses the shops' public web APIs,
 which may change without notice. Prices and stock shown are only indicative — always check on the shop's site.
 
 ## License

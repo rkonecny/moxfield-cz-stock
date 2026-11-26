@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Moxfield CZ Stock",
   "version": "0.1.0",
-  "description": "On a Moxfield deck, check stock and prices at Černý rytíř and Najada.",
+  "description": "On a Moxfield deck, check stock and prices at Černý rytíř and Najáda.",
   "icons": {
     "48": "icons/icon.svg",
     "96": "icons/icon.svg"

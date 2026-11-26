@@ -1,7 +1,7 @@
 # Moxfield → CZ stock (Firefox extension)
 
 On a Moxfield deck page, on request, show for each card whether it is in stock
-(and for how much) at **Černý rytíř** (cernyrytir.cz) and **Najada** (najada.games).
+(and for how much) at **Černý rytíř** (cernyrytir.cz) and **Najáda** (najada.games).
 
 ## User experience
 
@@ -9,7 +9,7 @@ On a Moxfield deck page, on request, show for each card whether it is in stock
 2. A floating **"CZ stock"** button appears (right edge, vertically centred, so it doesn't depend on Moxfield's layout).
 3. Click it → a side panel opens listing the deck's cards with one column per shop:
 
-   | Qty | Card | Černý rytíř | Najada |
+   | Qty | Card | Černý rytíř | Najáda |
    |---|---|---|---|
    | 4 | Lightning Bolt | **12 Kč** · 7 ks ✔ | **49 Kč** · 18 ks ✔ |
    | 1 | Ragavan | — | **1 290 Kč** · 1 ks ⚠ (need 1, have 1) |
@@ -18,10 +18,10 @@ On a Moxfield deck page, on request, show for each card whether it is in stock
    - ✔ enough copies for the deck's quantity, ⚠ some but not enough, — none.
    - A ⌖ marks when the *exact printing* from the deck (same set) is available (not ★ — that reads as "foil").
    - Clicking a cell opens that shop's search for the card in a new tab.
-4. Footer totals: "Černý rytíř: 61/75 cards, 1 840 Kč · Najada: 70/75, 2 310 Kč".
+4. Footer totals: "Černý rytíř: 61/75 cards, 1 840 Kč · Najáda: 70/75, 2 310 Kč".
 5. Panel filters (remembered): boards (main + commander + sideboard by default, maybeboard off),
    conditions (**Near Mint only** by default; checkbox "Include worse conditions" adds
-   LP/PL on Černý rytíř and EX/GD/… on Najada), foil (**foil + non-foil** by default, cheapest wins;
+   LP/PL on Černý rytíř and EX/GD/… on Najáda), foil (**foil + non-foil** by default, cheapest wins;
    settings can switch to non-foil only or foil only), languages (**English only** by default; settings
    can add other languages), "skip basic lands" (on). Maybeboard is never included.
 6. **Dock / Float** button in the panel header (remembered): docked, the page gets narrower so the panel sits
@@ -65,14 +65,14 @@ moxfield.com tab                         extension background script
   in MV3) to drop/rewrite `Origin` on requests to `eshop-api.cernyrytir.eu`. **Verify first.**
 - Rate limited (429) → small queue, back off and retry.
 
-### Najada
+### Najáda
 - `GET https://najada.games/api/v1/najada2/catalog/mtg-singles/?expansion__game=40e972fe-c136-4d66-b61a-89f6be0f93d5&in_stock=true&q=<name>&o=price&limit=50&offset=0`
 - No CORS headers at all → background script with host permission is fine.
 - Each result: `name`, `expansion.short_code`, `image_url` (contains the Scryfall id), `articles[]` with
   `condition` (NM/EX/…), `language_code`, `effective_price_czk`, `total_availability`,
   `additional_properties.is_foil`.
 - Search is fuzzy (`q=Lightning Bolt` also returns "Emeritus of Conflict // Lightning Bolt") → filter by exact name.
-- Stock = `total_availability`. It is the number Najada's own site shows in brackets next to the price
+- Stock = `total_availability`. It is the number Najáda's own site shows in brackets next to the price
   (e.g. Arcane Signet (Dwarvish), HOC: site "(4)", total 4). `immediate_availability` was 0 on all 215
   in-stock copies checked on 2026-11-26, so it is ignored.
 
@@ -104,10 +104,10 @@ throwaway profile via Marionette, loads the extension as a temporary add-on, cli
    (`src/rules.json`, declarativeNetRequest — verified in Firefox 159, 121/121 cards checked without errors).
 3. ✅ Read deck from Moxfield, list cards in the panel.
 4. ✅ Černý rytíř adapter + matching.
-5. ✅ Najada adapter (names cleaned of printing suffixes like "(V.2 - …)", "/" → "//", Art Series and tokens excluded).
+5. ✅ Najáda adapter (names cleaned of printing suffixes like "(V.2 - …)", "/" → "//", Art Series and tokens excluded).
 6. ✅ Totals, filters, cache, links. Settings re-filter loaded results without new requests; 1-hour cache in
    `storage.local` (Refresh bypasses it); ⌖ = deck's exact set available; hover a cell for the cheapest copies.
-   Najada runs 6 requests at a time, Černý rytíř 3 → a 121-card deck takes ~37 s the first time, 0.4 s from cache.
+   Najáda runs 6 requests at a time, Černý rytíř 3 → a 121-card deck takes ~37 s the first time, 0.4 s from cache.
 7. Sign as **unlisted** on addons.mozilla.org → permanent `.xpi` install.
 
 ## Decisions to confirm

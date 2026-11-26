@@ -143,20 +143,23 @@ def main():
         m, addon = start_session(port, profile, a.deck)
         print('add-on:', addon)
 
-        button = None
-        for _ in range(60):
+        button, seen_floating = None, False
+        for _ in range(300):
             button = m.js("""
               const h = document.getElementById('mcz-stock-btn');
-              if (!h || h.classList.contains('floating')) return null;  // wait until it sits in the bar
+              if (!h || !h.isConnected) return null;
+              if (h.classList.contains('floating')) return 'floating';
               const b = h.shadowRoot.querySelector('.btn').getBoundingClientRect();
               const bar = h.parentElement.getBoundingClientRect();
               return {text: h.shadowRoot.querySelector('.btn').textContent, inBar: true,
                       offCenterPx: Math.round(((b.top + b.bottom) - (bar.top + bar.bottom)) / 2)};""")
-            if button:
+            if button == 'floating':
+                seen_floating = True
+            elif button:
                 break
-            time.sleep(0.5)
+            time.sleep(0.1)
         print('button:', button)
-        if not button:
+        if not isinstance(button, dict):
             raise SystemExit('FAIL: button not shown in the deck bar')
         if a.screenshot:
             # Hide (not accept) Moxfield's consent dialog in this throwaway profile so the bar is visible.
@@ -219,6 +222,14 @@ def main():
             if not cond:
                 fails.append(what)
 
+        check(not seen_floating, 'button never showed up outside the purple bar while the page loaded')
+
+        settings_js = """
+          const r = document.getElementById('mcz-stock-host').shadowRoot;
+          const g = [...r.querySelectorAll('header button')].find(b => b.getAttribute('aria-label').startsWith('Settings'));
+          return {open: !r.querySelector('.settings').hidden, dot: g.classList.contains('changed'),
+                  label: g.getAttribute('aria-label')};"""
+
         click_main_button()
         st, t_first = wait_done()
         print('first check: %.1fs' % t_first)
@@ -229,10 +240,14 @@ def main():
             print('  … %d more rows (--rows to print all)' % (len(st['rows']) - 8))
         errors = [r for r in st['rows'] if 'error' in r]
         check(st['rows'] and not errors, 'all lookups succeeded (%d rows, %d with errors)' % (len(st['rows']), len(errors)))
-        base = {sh: have(st, sh) for sh in ('Černý rytíř', 'Najada')}
+        base = {sh: have(st, sh) for sh in ('Černý rytíř', 'Najáda')}
         check(all(v is not None for v in base.values()), 'footer totals for both shops: %s' % base)
 
+        check(not m.js(settings_js)['open'], 'settings are hidden when the panel opens')
+        click_text('header button', 'Settings')
+        check(m.js(settings_js)['open'], 'the gear button shows the settings')
         click_text('label', 'Include worse than NM')
+        check(m.js(settings_js)['dot'], 'gear shows a dot while a setting differs from the defaults')
         worse = {sh: have(panel(), sh) for sh in base}
         check(all(worse[k] >= base[k] for k in base), 'worse conditions: covered cards %s -> %s' % (base, worse))
         click_text('label', 'Include worse than NM')
@@ -241,12 +256,15 @@ def main():
         check(all(foil[k] <= base[k] for k in base), 'foil only: covered cards %s -> %s' % (base, foil))
         set_foil('any')
         check({sh: have(panel(), sh) for sh in base} == base, 'settings back to defaults restore the totals')
+        check(not m.js(settings_js)['dot'], 'no dot on the gear with default settings')
+        click_text('header button', 'Settings')
+        check(not m.js(settings_js)['open'], 'the gear button hides the settings again')
 
         click_text('header button', 'Close')
         check(panel()['hidden'], 'Close hides the panel')
         click_main_button()
         st2 = panel()
-        check(not st2['hidden'] and st2['done'] and have(st2, 'Najada') == base['Najada'],
+        check(not st2['hidden'] and st2['done'] and have(st2, 'Najáda') == base['Najáda'],
               'reopening shows the same results without re-checking')
 
         layout_js = """
@@ -307,7 +325,7 @@ def main():
             time.sleep(0.5)
         click_main_button()
         st3, t_cached = wait_done(started=True)
-        check(t_cached < max(3.0, t_first / 4) and have(st3, 'Najada') == base['Najada'],
+        check(t_cached < max(3.0, t_first / 4) and have(st3, 'Najáda') == base['Najáda'],
               'after page reload, results come from the cache (%.1fs vs %.1fs first time)' % (t_cached, t_first))
 
         check(m.js(layout_js)['docked'], 'Dock setting is remembered after a page reload')
@@ -315,6 +333,54 @@ def main():
         f = m.js(layout_js)
         check(not f['docked'] and f['htmlMargin'] == before['htmlMargin'] and f['moved'] == 0
               and f['barRight'] == before['barRight'], 'Float restores the page exactly (%s)' % f)
+
+        # Stop: start a fresh check, hover the spinning refresh button (it turns into ⊗), click it.
+        refresh_js = """
+          const b = document.getElementById('mcz-stock-host').shadowRoot.querySelector('header button');
+          const r = b.getBoundingClientRect(), shown = [...b.querySelectorAll('svg')]
+            .filter(x => getComputedStyle(x).display !== 'none').map(x => x.getAttribute('class'));
+          return {label: b.getAttribute('aria-label'), disabled: b.disabled, spinning: b.classList.contains('spinning'),
+                  shown, x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2)};"""
+        click_text('header button', 'Refresh')
+        time.sleep(4)
+        rb = m.js(refresh_js)
+        check(rb['spinning'] and not rb['disabled'] and rb['label'].startswith('Stop'),
+              'while checking, the refresh button is a clickable "Stop checking" button')
+        m.cmd('WebDriver:PerformActions', {'actions': [{'type': 'pointer', 'id': 'mouse',
+              'parameters': {'pointerType': 'mouse'}, 'actions': [
+                  {'type': 'pointerMove', 'duration': 0, 'origin': 'viewport', 'x': rb['x'], 'y': rb['y']}]}]})
+        hovered = m.js(refresh_js)
+        check(hovered['shown'] == ['i-stop'], 'hovering it shows the stop icon instead of the spinner (%s)' % hovered['shown'])
+        if a.screenshot:
+            png = m.cmd('WebDriver:TakeScreenshot', {'full': False}).get('value')
+            hover_png = a.screenshot.rsplit('.', 1)[0] + '-stop-hover.png'
+            pathlib.Path(hover_png).write_bytes(base64.b64decode(png))
+            print('screenshot:', hover_png)
+        before_stop = panel()['footer']
+        click_text('header button', 'Stop checking')
+        st_stop, t_stop = wait_done(started=True)
+        unchecked = sum(1 for r in st_stop['rows'] for c in r[2:] if c == '?')
+        print('  before stop:', before_stop.splitlines()[0], '| stopped in %.1fs' % t_stop)
+        print('  after stop: ', st_stop['footer'].splitlines()[0])
+        check(st_stop['footer'].startswith('Stopped:') and unchecked > 0 and t_stop < 10,
+              'Stop ends the check within seconds, keeps found results, marks %d unchecked cells with ?' % unchecked)
+        m.cmd('WebDriver:ReleaseActions')
+        check(m.js(refresh_js)['label'].startswith('Continue'), 'after stopping, the button continues the check')
+
+        found_before = {(r[1], i): c for r in st_stop['rows'] for i, c in enumerate(r[2:]) if c != '?'}
+        click_text('header button', 'Continue')
+        time.sleep(0.3)
+        first = panel()['footer'].splitlines()[0]
+        total = int(first.split('/')[1].split()[0]) if first.startswith('Checking') else None
+        st_cont, t_cont = wait_done(started=True)
+        kept = all(c == found_before[(r[1], i)] for r in st_cont['rows'] for i, c in enumerate(r[2:])
+                   if (r[1], i) in found_before)
+        left = sum(1 for r in st_cont['rows'] for c in r[2:] if c == '?')
+        print('  continue: %s -> %s (%.1fs)' % (first, st_cont['footer'].splitlines()[0], t_cont))
+        check(total == unchecked, 'Continue looks up only the %s unchecked cells (progress total %s)' % (unchecked, total))
+        check(kept and left == 0 and not st_cont['footer'].startswith('Stopped'),
+              'Continue keeps the results found before and fills in every ? (%d left)' % left)
+        check(m.js(refresh_js)['label'].startswith('Refresh'), 'once complete, the button is a full Refresh again')
 
         click_text('header button', 'Refresh')
         st4, t_refresh = wait_done()

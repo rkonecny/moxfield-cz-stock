@@ -1,4 +1,4 @@
-/* Najada adapter: search the catalog API and return in-stock copies in the common shape. */
+/* Najáda adapter: search the catalog API and return in-stock copies in the common shape. */
 'use strict';
 
 const NAJADA_API = 'https://najada.games/api/v1/najada2/catalog/mtg-singles/';
@@ -14,7 +14,7 @@ function najadaBaseName(name) {
 
 const najada = {
   id: 'najada',
-  label: 'Najada',
+  label: 'Najáda',
 
   searchUrl(name) {
     return 'https://www.najada.games/en/single-cards/magic-the-gathering/sell/search?q=' + encodeURIComponent(name);
@@ -29,8 +29,8 @@ const najada = {
     const out = [];
     for (let page = 0; url && page < NAJADA_MAX_PAGES; page++) {
       const r = await fetch(url, { headers: { accept: 'application/json' } });
-      if (r.status === 429) throw Object.assign(new Error('Najada is rate limiting'), { retry: true });
-      if (!r.ok) throw new Error('Najada: HTTP ' + r.status);
+      if (r.status === 429) throw Object.assign(new Error('Najáda is rate limiting'), { retry: true });
+      if (!r.ok) throw new Error('Najáda: HTTP ' + r.status);
       const data = await r.json();
       for (const card of data.results || []) {
         const full = card.name || '';
