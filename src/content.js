@@ -5,13 +5,24 @@
   const HOST_ID = 'mcz-stock-host';
   const BTN_ID = 'mcz-stock-btn';
   const BOARDS = ['commanders', 'companions', 'mainboard', 'sideboard']; // maybeboard is never included
-  const PARALLEL = 3; // requests at a time, per shop
+  // parallel = requests at a time to that shop. Černý rytíř rate-limits (HTTP 429), Najada is slow
+  // per request (~3 s) but handled 6 at once without slowing down (tested 2026-11-26).
   const SHOPS = [
-    { id: 'cernyrytir', label: 'Černý rytíř' },
-    { id: 'najada', label: 'Najada' },
+    { id: 'cernyrytir', label: 'Černý rytíř', parallel: 3 },
+    { id: 'najada', label: 'Najada', parallel: 6 },
   ];
+  const PREFS_KEY = 'prefs';
+  const DEFAULT_PREFS = {
+    worseConditions: false, // false = Near Mint only
+    otherLanguages: false,  // false = English only
+    foil: 'any',            // any | nonfoil | foil
+    skipBasics: true,
+    docked: false,          // true = panel sits beside the page instead of over it
+  };
 
-  let host = null, root = null, running = false;
+  let host = null, root = null;
+  let state = null; // { deckId, deck, rows, panel, ... } for the deck whose panel was opened
+  let prefs = { ...DEFAULT_PREFS };
 
   // ---------- deck ----------
 
@@ -29,13 +40,28 @@
       const board = deck.boards && deck.boards[b];
       for (const e of Object.values((board && board.cards) || {})) {
         const c = e.card || {};
-        if (/^Basic Land/.test(c.type_line || '')) continue;
         const prev = byName.get(c.name);
         if (prev) prev.qty += e.quantity;
-        else byName.set(c.name, { name: c.name, qty: e.quantity, set: c.set, scryfallId: c.scryfall_id });
+        else byName.set(c.name, {
+          name: c.name, qty: e.quantity, set: (c.set || '').toLowerCase(),
+          basic: /^Basic Land/.test(c.type_line || ''),
+        });
       }
     }
     return { name: deck.name, cards: [...byName.values()].sort((a, b) => a.name.localeCompare(b.name)) };
+  }
+
+  // ---------- prefs ----------
+
+  async function loadPrefs() {
+    try {
+      const got = await browser.storage.local.get(PREFS_KEY);
+      prefs = { ...DEFAULT_PREFS, ...(got[PREFS_KEY] || {}) };
+    } catch (e) { /* keep defaults */ }
+  }
+
+  function savePrefs() {
+    browser.storage.local.set({ [PREFS_KEY]: prefs }).catch(() => {});
   }
 
   // ---------- UI ----------
@@ -43,21 +69,48 @@
   const CSS = `
     :host { all: initial; }
     * { box-sizing: border-box; font: 13px/1.4 system-ui, sans-serif; }
-    .panel { position: fixed; top: 0; right: 0; bottom: 0; width: min(640px, 100vw); z-index: 2147483647;
-      background: #1e1f24; color: #e8e8ea; box-shadow: -4px 0 16px rgba(0,0,0,.5);
+    /* Floating: a compact box at the bottom right, just above Moxfield's purple deck bar
+       (--mcz-bottom = the bar's height + a gap, set from JS), at most half the window in each direction. */
+    .panel { position: fixed; right: 12px; bottom: var(--mcz-bottom, 12px);
+      width: min(560px, 50vw); min-width: min(320px, calc(100vw - 24px));
+      max-height: min(50vh, calc(100vh - var(--mcz-bottom, 12px) - 12px));
+      z-index: 2147483647; background: #1e1f24; color: #e8e8ea;
+      border: 1px solid #3a3b42; border-radius: 8px; overflow: hidden;
+      box-shadow: 0 6px 24px rgba(0,0,0,.55);
       display: flex; flex-direction: column; }
+    .panel[hidden] { display: none; }
+    /* Docked: full height beside the page (the page and the bar are narrowed to make room). */
+    .panel.docked { top: 0; bottom: 0; right: 0; max-height: none; border: 0; border-left: 1px solid #3a3b42;
+      border-radius: 0; box-shadow: none; }
     header { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid #333; }
-    header b { flex: 1; font-size: 14px; }
-    header button { background: #333; color: #eee; border: 0; border-radius: 4px; padding: 4px 9px; cursor: pointer; }
-    .body { overflow: auto; flex: 1; }
-    table { width: 100%; border-collapse: collapse; }
+    header b { flex: 1; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    button { background: #333; color: #eee; border: 0; border-radius: 4px; padding: 4px 9px; cursor: pointer; }
+    button:hover { background: #444; } button:disabled { opacity: .5; cursor: default; }
+    header button { width: 30px; height: 28px; padding: 0; display: inline-flex; align-items: center;
+      justify-content: center; flex: 0 0 auto; }
+    header button svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2;
+      stroke-linecap: round; stroke-linejoin: round; }
+    header button[aria-pressed="true"] { background: #4a5bd1; color: #fff; }
+    header button.spinning svg { animation: spin 1s linear infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .settings { display: flex; flex-wrap: wrap; gap: 4px 16px; padding: 8px 12px; border-bottom: 1px solid #333;
+      background: #232429; color: #ccc; }
+    .settings label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
+    select { background: #333; color: #eee; border: 1px solid #444; border-radius: 4px; padding: 1px 4px; }
+    .body { overflow: auto; flex: 1 1 auto; min-height: 60px; }
+    /* Below this width the list scrolls sideways instead of squeezing the price columns. */
+    table { width: 100%; min-width: 440px; border-collapse: collapse; }
     th, td { text-align: left; padding: 4px 10px; border-bottom: 1px solid #2c2d33; vertical-align: top; }
     th { position: sticky; top: 0; background: #26272d; font-weight: 600; }
     td.q { width: 2.5em; text-align: right; color: #aaa; }
+    td.s { white-space: nowrap; }
     a { color: inherit; text-decoration: none; }
     a:hover { text-decoration: underline; }
     .ok { color: #6fcf7f; } .some { color: #f0b24a; } .none { color: #777; } .err { color: #ff7b7b; }
-    .muted { color: #999; } footer { padding: 8px 12px; border-top: 1px solid #333; color: #bbb; }
+    .exact { color: #8fc7ff; font-weight: 700; cursor: help; }
+    .muted { color: #999; }
+    footer { padding: 8px 12px; border-top: 1px solid #333; color: #bbb; display: grid; gap: 2px; }
+    footer b { color: #eee; font-weight: 600; }
   `;
 
   function el(tag, attrs, ...kids) {
@@ -65,11 +118,26 @@
     for (const [k, v] of Object.entries(attrs || {})) {
       if (k === 'class') e.className = v;
       else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
-      else e.setAttribute(k, v);
+      else if (v === true) e.setAttribute(k, '');
+      else if (v !== false && v != null) e.setAttribute(k, v);
     }
     for (const k of kids) e.append(k);
     return e;
   }
+
+  const ICONS = {
+    refresh: '<path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><path d="M21 3v5h-5"/>',
+    pin: '<path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/>',
+    close: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+  };
+
+  function iconButton(icon, label, onclick) {
+    const b = el('button', { onclick, title: label, 'aria-label': label });
+    b.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true">' + ICONS[icon] + '</svg>'; // static markup
+    return b;
+  }
+
+  const czk = (n) => Math.round(n).toLocaleString('cs-CZ') + ' Kč';
 
   // The button lives inside Moxfield's purple bar at the bottom of the deck page (its own Shadow DOM,
   // so styles don't leak either way); the panel lives in a separate host on <body>.
@@ -105,11 +173,12 @@
       root = host.attachShadow({ mode: 'open' });
       root.append(el('style', {}, CSS));
       document.body.append(host);
+      if (state) { state = null; applyDock(); } // the page removed our panel: undo docking
     }
     if (!btnHost) {
       btnHost = el('span', { id: BTN_ID });
       const r = btnHost.attachShadow({ mode: 'open' });
-      r.append(el('style', {}, BTN_CSS), el('button', { class: 'btn', onclick: openPanel }, 'CZ stock'));
+      r.append(el('style', {}, BTN_CSS), el('button', { class: 'btn', onclick: togglePanel }, 'CZ stock'));
     }
     const inBar = btnHost.isConnected && !btnHost.classList.contains('floating');
     if (inBar) return;
@@ -129,7 +198,15 @@
     }
   }
 
+  // Drop the open panel (if any) and give the page its full width back.
+  function closeState() {
+    if (state) state.panel.remove();
+    state = null;
+    applyDock();
+  }
+
   function removeHost() {
+    closeState();
     if (host) host.remove();
     if (btnHost) btnHost.remove();
     host = root = btnHost = null;
@@ -141,89 +218,365 @@
     if (deckIdFromUrl()) ensureHost(); else removeHost();
   }
 
-  // ---------- run ----------
+  // ---------- docking: make the page narrower so the panel sits beside it ----------
 
-  async function search(shop, name) {
+  const DOCK_ATTR = 'data-mcz-dock-right'; // original inline `right` of a fixed element we moved
+  let docked = 0; // width (px) the page is currently narrowed by, 0 = not docked
+
+  function dockWidth() {
+    return Math.max(380, Math.min(560, Math.round(window.innerWidth * 0.42)));
+  }
+
+  function shouldDock() {
+    return !!(state && !state.panel.hidden && prefs.docked && window.innerWidth >= 900);
+  }
+
+  // Page content: a right margin on <html>. Fixed elements (the purple deck bar, "Back to Top", …) are
+  // positioned against the window, so each one reaching into the panel's strip is moved left as well.
+  function applyDock() {
+    const want = shouldDock() ? dockWidth() : 0;
+    const html = document.documentElement;
+    if (want !== docked) {
+      if (want) html.style.setProperty('margin-right', want + 'px', 'important');
+      else html.style.removeProperty('margin-right');
+      restoreFixed();
+      docked = want;
+    }
+    if (state) {
+      const p = state.panel;
+      p.classList.toggle('docked', !!docked);
+      // Keep the page's scrollbar (if it takes space) visible to the right of the panel.
+      const sb = docked ? window.innerWidth - html.clientWidth : 0;
+      p.style.width = docked ? docked + 'px' : '';
+      p.style.right = sb ? sb + 'px' : '';
+      placeAboveBar();
+      if (state.dockBtn) {
+        const label = prefs.docked
+          ? 'Docked to the side: click to float the panel over the page again'
+          : 'Dock to the side, so the panel doesn\'t cover Moxfield';
+        state.dockBtn.title = label;
+        state.dockBtn.setAttribute('aria-label', label);
+        state.dockBtn.setAttribute('aria-pressed', String(!!prefs.docked));
+      }
+    }
+    if (docked) shiftFixed(docked);
+  }
+
+  // Full-width bars (left 0 … right 0) get narrower via `right`; anything else that reaches into the
+  // panel's strip is slid left with the `translate` property, which stacks with the element's own
+  // `transform` (centred toasts use translateX(-50%)). Centred elements move by half, staying centred.
+  // Floating panel: keep it above the purple deck bar (or above our own button when it floats).
+  function placeAboveBar() {
+    if (!state) return;
+    let gap = 12;
+    if (btnHost && btnHost.isConnected) {
+      if (btnHost.classList.contains('floating')) {
+        gap = window.innerHeight - btnHost.getBoundingClientRect().top + 8;
+      } else {
+        let bar = btnHost.parentElement;
+        while (bar && getComputedStyle(bar).position !== 'fixed') bar = bar.parentElement;
+        if (bar) gap = window.innerHeight - bar.getBoundingClientRect().top + 8;
+      }
+    }
+    state.panel.style.setProperty('--mcz-bottom', Math.max(12, Math.round(gap)) + 'px');
+  }
+
+  function shiftFixed(w) {
+    const vw = window.innerWidth;
+    for (const e of document.body.querySelectorAll('*')) {
+      if (e === host || e === btnHost) continue;
+      if (e.hasAttribute(DOCK_ATTR)) {
+        const saved = JSON.parse(e.getAttribute(DOCK_ATTR));
+        if (saved.every((x) => e.style.getPropertyPriority(x.prop))) continue; // still moved
+        restoreOne(e); // the page reset our inline style: move it again
+      }
+      const cs = getComputedStyle(e);
+      if (cs.position !== 'fixed') continue;
+      const r = e.getBoundingClientRect();
+      if (r.width === 0 || r.height === 0) continue;
+      const fullWidth = r.left <= 1 && r.right >= vw - 1;
+      // Positions as they were before docking (already-moved elements were skipped above).
+      if (!fullWidth && r.right <= vw - w) continue; // doesn't reach into the panel's strip
+      // Remember the element's own inline values so Float/Close can put them back exactly.
+      const props = fullWidth ? ['right', 'width'] : ['translate'];
+      e.setAttribute(DOCK_ATTR, JSON.stringify(props.map((prop) => ({
+        prop, value: e.style.getPropertyValue(prop), prio: e.style.getPropertyPriority(prop),
+      }))));
+      if (fullWidth) {
+        // Moxfield's bar has an explicit width, so `right` alone wouldn't narrow it.
+        e.style.setProperty('right', (parseFloat(cs.right) || 0) + w + 'px', 'important');
+        e.style.setProperty('width', r.width - w + 'px', 'important');
+      } else {
+        const centred = Math.abs((r.left + r.right) / 2 - vw / 2) < 4;
+        e.style.setProperty('translate', `${-(centred ? w / 2 : w)}px 0`, 'important');
+      }
+    }
+  }
+
+  function restoreOne(e) {
+    for (const { prop, value, prio } of JSON.parse(e.getAttribute(DOCK_ATTR))) {
+      if (value) e.style.setProperty(prop, value, prio); else e.style.removeProperty(prop);
+    }
+    e.removeAttribute(DOCK_ATTR);
+  }
+
+  function restoreFixed() {
+    for (const e of document.querySelectorAll('[' + DOCK_ATTR + ']')) restoreOne(e);
+  }
+
+  window.addEventListener('resize', () => { if (state) { docked = -1; applyDock(); } });
+
+  // ---------- matching against the settings ----------
+
+  function fits(o) {
+    if (!prefs.worseConditions && o.condition !== 'NM') return false;
+    if (!prefs.otherLanguages && o.language !== 'EN') return false;
+    if (prefs.foil === 'nonfoil' && o.foil) return false;
+    if (prefs.foil === 'foil' && !o.foil) return false;
+    return true;
+  }
+
+  // Cheapest copies first until qty is covered -> { have, cost, cheapest, exact, fit }
+  function evaluate(offers, card) {
+    const fit = offers.filter(fits).sort((a, b) => a.priceCzk - b.priceCzk);
+    let left = card.qty, cost = 0;
+    for (const o of fit) {
+      if (left <= 0) break;
+      const take = Math.min(left, o.available);
+      cost += take * o.priceCzk;
+      left -= take;
+    }
+    return {
+      fit,
+      have: card.qty - left,
+      available: fit.reduce((s, o) => s + o.available, 0),
+      cost,
+      cheapest: fit.length ? fit[0].priceCzk : null,
+      exact: !!card.set && fit.some((o) => o.set === card.set),
+    };
+  }
+
+  function offerLine(o) {
+    return `${czk(o.priceCzk)}  ${o.condition} ${o.language}${o.foil ? ' foil' : ''}  ${(o.set || '').toUpperCase()}  ×${o.available}  ${o.name}`;
+  }
+
+  // ---------- panel ----------
+
+  async function search(shop, name, force) {
     for (let attempt = 0; ; attempt++) {
-      const res = await browser.runtime.sendMessage({ type: 'search', shop, name });
+      const res = await browser.runtime.sendMessage({ type: 'search', shop, name, force });
       if (res.ok || !res.retry || attempt >= 3) return res;
       await new Promise((r) => setTimeout(r, 2000 * (attempt + 1)));
     }
   }
 
-  function summarize(offers, qty) {
-    // Milestone 2 defaults: NM, English, foil and non-foil, cheapest first.
-    const fit = offers.filter((o) => o.condition === 'NM' && o.language === 'EN')
-      .sort((a, b) => a.priceCzk - b.priceCzk);
-    if (!fit.length) return { cls: 'none', text: '—' };
-    const total = fit.reduce((s, o) => s + o.available, 0);
-    return {
-      cls: total >= qty ? 'ok' : 'some',
-      text: `${fit[0].priceCzk} Kč · ${total} ks ${total >= qty ? '✔' : '⚠'}`,
-    };
+  function togglePanel() {
+    const deckId = deckIdFromUrl();
+    if (state && state.deckId === deckId) {
+      state.panel.hidden = !state.panel.hidden; // keep results (and any running check) while hidden
+      applyDock();
+      return;
+    }
+    closeState();
+    openPanel(deckId);
   }
 
-  async function openPanel() {
-    const old = root.querySelector('.panel');
-    if (old) { old.remove(); return; }
+  function checkbox(key, label) {
+    return el('label', {}, el('input', {
+      type: 'checkbox', checked: !!prefs[key],
+      onchange: (e) => { prefs[key] = e.target.checked; savePrefs(); render(); },
+    }), label);
+  }
+
+  async function openPanel(deckId) {
+    const title = el('b', {}, 'CZ stock');
+    const refresh = iconButton('refresh', 'Refresh: ask the shops again, ignoring cached results', () => fetchAll(true));
+    refresh.disabled = true;
+    const foil = el('select', { onchange: (e) => { prefs.foil = e.target.value; savePrefs(); render(); } },
+      ...[['any', 'Foil + non-foil'], ['nonfoil', 'Non-foil only'], ['foil', 'Foil only']]
+        .map(([v, t]) => el('option', { value: v, selected: prefs.foil === v }, t)));
     const body = el('div', { class: 'body' }, el('p', { class: 'muted', style: 'padding:10px' }, 'Loading deck…'));
-    const footer = el('footer', {}, '');
+    const footer = el('footer', {});
+    const dockBtn = iconButton('pin', '', () => { prefs.docked = !prefs.docked; savePrefs(); applyDock(); });
     const panel = el('div', { class: 'panel' },
-      el('header', {}, el('b', {}, 'CZ stock'), el('button', { onclick: () => panel.remove() }, 'Close')),
+      el('header', {}, title, refresh, dockBtn,
+        iconButton('close', 'Close', () => { panel.hidden = true; applyDock(); })),
+      el('div', { class: 'settings' },
+        checkbox('worseConditions', 'Include worse than NM'),
+        checkbox('otherLanguages', 'Include non-English'),
+        foil,
+        checkbox('skipBasics', 'Skip basic lands')),
       body, footer);
     root.append(panel);
-    if (running) return;
-    running = true;
+    state = { deckId, panel, body, footer, title, refresh, dockBtn, rows: [], running: false, checkedAt: null };
+    applyDock();
+
     try {
-      const deck = await loadDeck(deckIdFromUrl());
+      const deck = await loadDeck(deckId);
+      if (!state || state.panel !== panel) return; // panel was replaced meanwhile
+      state.deck = deck;
+      title.textContent = 'CZ stock · ' + deck.name;
+      title.title = deck.name;
       const tbody = el('tbody');
       body.replaceChildren(el('table', {},
         el('thead', {}, el('tr', {}, el('th', {}, '#'), el('th', {}, 'Card'),
           ...SHOPS.map((s) => el('th', {}, s.label)))),
         tbody));
-      const rows = deck.cards.map((c) => {
-        const cells = SHOPS.map(() => el('td', { class: 'muted' }, '…'));
-        tbody.append(el('tr', {}, el('td', { class: 'q' }, String(c.qty)), el('td', {}, c.name), ...cells));
-        return { c, cells };
+      state.rows = deck.cards.map((c) => {
+        const cells = SHOPS.map(() => el('td', { class: 's muted' }, '…'));
+        const tr = el('tr', {}, el('td', { class: 'q' }, String(c.qty)), el('td', {}, c.name), ...cells);
+        tbody.append(tr);
+        return { c, tr, cells, res: {} };
       });
-      const total = rows.length * SHOPS.length;
-      let done = 0;
-      footer.textContent = `0 / ${total} checked`;
-      // One queue per shop, each with PARALLEL workers, so a slow shop doesn't hold up the other.
-      await Promise.all(SHOPS.flatMap((shop, si) => {
-        const queue = rows.slice();
-        return Array.from({ length: PARALLEL }, async () => {
-          for (let row; (row = queue.shift());) {
-            const cell = row.cells[si];
-            const res = await search(shop.id, row.c.name);
-            if (!res.ok) {
-              cell.className = 'err';
-              cell.textContent = res.error;
-            } else {
-              const s = summarize(res.offers, row.c.qty);
-              cell.className = s.cls;
-              cell.replaceChildren(el('a', { href: res.url, target: '_blank', rel: 'noopener' }, s.text));
-            }
-            footer.textContent = `${++done} / ${total} checked`;
-          }
-        });
-      }));
+      await fetchAll(false);
     } catch (e) {
       body.replaceChildren(el('p', { class: 'err', style: 'padding:10px' }, String(e.message || e)));
-    } finally {
-      running = false;
     }
   }
 
-  sync();
-  let lastDeck = deckIdFromUrl();
+  // force: skip the cache. only: check just these rows (default: every row shown with the current settings).
+  async function fetchAll(force, only) {
+    const s = state;
+    if (!s || s.running) return;
+    s.running = true;
+    s.refresh.disabled = true;
+    s.refresh.classList.add('spinning');
+    const rows = only || s.rows.filter((r) => !(prefs.skipBasics && r.c.basic));
+    for (const r of rows) {
+      r.res = {};
+      for (const cell of r.cells) { cell.className = 's muted'; cell.textContent = '…'; }
+    }
+    s.progress = { done: 0, total: rows.length * SHOPS.length };
+    const firstFetch = s.checkedAt;
+    render();
+    // One queue per shop, each with shop.parallel workers, so a slow shop doesn't hold up the other.
+    await Promise.all(SHOPS.flatMap((shop) => {
+      const queue = rows.slice();
+      return Array.from({ length: shop.parallel }, async () => {
+        for (let row; (row = queue.shift());) {
+          row.res[shop.id] = await search(shop.id, row.c.name, !!force);
+          s.progress.done++;
+          renderRow(row);
+          renderFooter();
+        }
+      });
+    }));
+    // "checked N min ago" = age of the oldest result shown; results fetched just now count as now.
+    const times = rows.flatMap((r) => SHOPS.map((sh) => r.res[sh.id]))
+      .map((res) => (res && res.fromCache ? res.cachedAt : Date.now()));
+    if (firstFetch && only) times.push(firstFetch); // only some rows re-checked: the others keep their age
+    s.checkedAt = Math.min(...times);
+    s.progress = null;
+    s.running = false;
+    s.refresh.disabled = false;
+    s.refresh.classList.remove('spinning');
+    render();
+  }
+
+  function renderRow(row) {
+    row.tr.hidden = prefs.skipBasics && row.c.basic;
+    row.ev = {};
+    SHOPS.forEach((shop, i) => {
+      const cell = row.cells[i];
+      const res = row.res[shop.id];
+      if (!res) {
+        cell.className = 's muted';
+        cell.textContent = state.running ? '…' : '';
+        cell.removeAttribute('title');
+        return;
+      }
+      if (!res.ok) {
+        cell.className = 's err';
+        cell.textContent = 'error';
+        cell.title = res.error;
+        return;
+      }
+      const ev = evaluate(res.offers, row.c);
+      row.ev[shop.id] = ev;
+      const link = (text) => el('a', { href: res.url, target: '_blank', rel: 'noopener' }, text);
+      if (!ev.fit.length) {
+        cell.className = 's none';
+        cell.replaceChildren(link('—'));
+        cell.title = res.offers.length
+          ? `${res.offers.length} offer(s), none match the settings`
+          : 'Not in stock';
+        return;
+      }
+      const enough = ev.have >= row.c.qty;
+      cell.className = 's ' + (enough ? 'ok' : 'some');
+      const kids = [link(`${czk(ev.cheapest)} · ${ev.available} ks ${enough ? '✔' : '⚠'}`)];
+      if (ev.exact) {
+        kids.push(' ', el('span', { class: 'exact', title: `Exact printing from the deck (${row.c.set.toUpperCase()}) is available` }, '⌖'));
+      }
+      cell.replaceChildren(...kids);
+      cell.title = ev.fit.slice(0, 8).map(offerLine).join('\n') + (ev.fit.length > 8 ? `\n… ${ev.fit.length - 8} more` : '');
+    });
+  }
+
+  function renderFooter() {
+    const s = state;
+    if (!s) return;
+    if (s.progress) {
+      s.footer.replaceChildren(el('div', {}, `Checking… ${s.progress.done} / ${s.progress.total}`));
+      return;
+    }
+    const rows = s.rows.filter((r) => !(prefs.skipBasics && r.c.basic));
+    const wanted = rows.reduce((n, r) => n + r.c.qty, 0);
+    const lines = SHOPS.map((shop) => {
+      let have = 0, cost = 0, missing = 0, errors = 0;
+      for (const r of rows) {
+        const ev = r.ev && r.ev[shop.id];
+        const res = r.res[shop.id];
+        if (res && !res.ok) errors++;
+        if (!ev) { missing += r.c.qty; continue; }
+        have += ev.have; cost += ev.cost; missing += r.c.qty - ev.have;
+      }
+      return el('div', {}, el('b', {}, shop.label + ': '),
+        `${have} / ${wanted} cards · ${czk(cost)}` + (errors ? ` · ${errors} errors` : ''));
+    });
+    // Cards (copies) that neither shop can cover, taking each shop's best.
+    let neither = 0;
+    for (const r of rows) {
+      const best = Math.max(0, ...SHOPS.map((sh) => (r.ev && r.ev[sh.id] ? r.ev[sh.id].have : 0)));
+      neither += Math.max(0, r.c.qty - best);
+    }
+    lines.push(el('div', { class: 'muted' },
+      `Not available at either shop: ${neither} card${neither === 1 ? '' : 's'}` +
+      (s.checkedAt ? ` · checked ${ago(s.checkedAt)}` : '')));
+    s.footer.replaceChildren(...lines);
+  }
+
+  function ago(t) {
+    const min = Math.round((Date.now() - t) / 60000);
+    return min < 1 ? 'just now' : `${min} min ago`;
+  }
+
+  function render() {
+    if (!state) return;
+    // Basics skipped on the first check have no results yet: fetch them when the box is unticked.
+    const unchecked = prefs.skipBasics ? [] : state.rows.filter((r) => r.c.basic && !Object.keys(r.res).length);
+    for (const r of state.rows) renderRow(r);
+    renderFooter();
+    if (unchecked.length && !state.running && state.checkedAt) fetchAll(false, unchecked);
+  }
+
+  loadPrefs().then(sync);
+  browser.storage.onChanged.addListener((changes, area) => {
+    if (area === 'local' && changes[PREFS_KEY]) prefs = { ...DEFAULT_PREFS, ...(changes[PREFS_KEY].newValue || {}) };
+  });
+  let lastDeck = deckIdFromUrl(), tick = 0;
   setInterval(() => {
     const deck = deckIdFromUrl();
     if (deck !== lastDeck) { // switched to another deck (or left): the open panel is stale
       lastDeck = deck;
-      const panel = root && root.querySelector('.panel');
-      if (panel) panel.remove();
+      closeState();
     }
     sync();
+    // Moxfield re-renders freely; every 2 s make sure its fixed elements still make room for the panel,
+    // and that the floating panel still sits above the deck bar.
+    if (++tick % 4 === 0) {
+      if (docked) shiftFixed(docked);
+      if (state && !state.panel.hidden) placeAboveBar();
+    }
   }, 500);
 })();

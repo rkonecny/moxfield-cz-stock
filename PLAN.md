@@ -16,7 +16,7 @@ On a Moxfield deck page, on request, show for each card whether it is in stock
 
    - Cell = cheapest in-stock copy that matches the filters, plus how many are available across all matching copies.
    - ✔ enough copies for the deck's quantity, ⚠ some but not enough, — none.
-   - A ★ marks when the *exact printing* from the deck (same set) is available.
+   - A ⌖ marks when the *exact printing* from the deck (same set) is available (not ★ — that reads as "foil").
    - Clicking a cell opens that shop's search for the card in a new tab.
 4. Footer totals: "Černý rytíř: 61/75 cards, 1 840 Kč · Najada: 70/75, 2 310 Kč".
 5. Panel filters (remembered): boards (main + commander + sideboard by default, maybeboard off),
@@ -24,7 +24,9 @@ On a Moxfield deck page, on request, show for each card whether it is in stock
    LP/PL on Černý rytíř and EX/GD/… on Najada), foil (**foil + non-foil** by default, cheapest wins;
    settings can switch to non-foil only or foil only), languages (**English only** by default; settings
    can add other languages), "skip basic lands" (on). Maybeboard is never included.
-6. Results are cached for ~1 hour so reopening the panel is instant; a **Refresh** button re-checks.
+6. **Dock / Float** button in the panel header (remembered): docked, the page gets narrower so the panel sits
+   beside Moxfield instead of covering it (fixed elements like the purple bar are narrowed/moved too).
+7. Results are cached for ~1 hour so reopening the panel is instant; a **Refresh** button re-checks.
 
 Nothing is fetched until the button is clicked.
 
@@ -101,7 +103,9 @@ throwaway profile via Marionette, loads the extension as a temporary add-on, cli
 3. Read deck from Moxfield, list cards in the panel.
 4. Černý rytíř adapter + matching.
 5. ✅ Najada adapter (names cleaned of printing suffixes like "(V.2 - …)", "/" → "//", Art Series and tokens excluded).
-6. Totals, filters, cache, links.
+6. ✅ Totals, filters, cache, links. Settings re-filter loaded results without new requests; 1-hour cache in
+   `storage.local` (Refresh bypasses it); ⌖ = deck's exact set available; hover a cell for the cheapest copies.
+   Najada runs 6 requests at a time, Černý rytíř 3 → a 121-card deck takes ~37 s the first time, 0.4 s from cache.
 7. Sign as **unlisted** on addons.mozilla.org → permanent `.xpi` install.
 
 ## Decisions to confirm

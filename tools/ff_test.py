@@ -18,8 +18,67 @@ import time
 
 FIREFOX = os.environ.get('FIREFOX', '/Applications/Firefox.app/Contents/MacOS/firefox')
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-PORT = 2839
 DEFAULT_DECK = 'https://moxfield.com/decks/YAC51MrA7kW1cXPsVAjTKw'
+
+
+def free_port():
+    """A port nobody listens on right now, so a leftover Firefox can never answer instead of ours."""
+    with socket.socket() as s:
+        s.bind(('127.0.0.1', 0))
+        return s.getsockname()[1]
+
+
+def new_profile(port):
+    profile = tempfile.mkdtemp(prefix='mcz-ff-')
+    pathlib.Path(profile, 'user.js').write_text(
+        'user_pref("marionette.port", %d);\n'
+        'user_pref("browser.shell.checkDefaultBrowser", false);\n'
+        'user_pref("datareporting.policy.dataSubmissionEnabled", false);\n'
+        'user_pref("browser.aboutwelcome.enabled", false);\n'
+        'user_pref("app.update.auto", false);\n' % port)
+    return profile
+
+
+def launch(profile, headless):
+    args = [FIREFOX, '--marionette', '-no-remote', '-profile', profile]
+    if headless:
+        args.append('--headless')
+    return subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+# Firefox may restart itself (e.g. right after it updated), so the process we started is not a reliable
+# handle: find "our" Firefox by its throwaway profile folder instead.
+def running(profile):
+    out = subprocess.run(['pgrep', '-f', '--', '-profile ' + profile], capture_output=True, text=True).stdout
+    return bool(out.strip())
+
+
+def stop(profile, ff=None):
+    if ff and ff.poll() is None:
+        ff.terminate()
+    subprocess.run(['pkill', '-f', '--', '-profile ' + profile], capture_output=True)
+    for _ in range(50):
+        if not running(profile):
+            break
+        time.sleep(0.2)
+    else:
+        subprocess.run(['pkill', '-9', '-f', '--', '-profile ' + profile], capture_output=True)
+    shutil.rmtree(profile, ignore_errors=True)
+
+
+def start_session(port, profile, url, attempts=3):
+    """Connect, load the extension, open url. Retries if Firefox restarts itself on the way."""
+    for attempt in range(attempts):
+        try:
+            m = Marionette(port)
+            m.cmd('WebDriver:NewSession', {'capabilities': {}})
+            addon = m.cmd('Addon:Install', {'path': str(ROOT), 'temporary': True}).get('value')
+            m.cmd('WebDriver:Navigate', {'url': url})
+            return m, addon
+        except (ConnectionError, OSError) as e:
+            if attempt == attempts - 1 or not running(profile):
+                raise SystemExit('Firefox went away while starting (%s)' % e)
+            time.sleep(2)  # it is restarting: connect to the new process
 
 
 class Marionette:
@@ -31,19 +90,25 @@ class Marionette:
             except OSError:
                 time.sleep(0.3)
         else:
-            raise SystemExit('Firefox did not open Marionette port %d' % port)
+            raise ConnectionError('Firefox did not open Marionette port %d' % port)
         self.sock.settimeout(180)
         self.buf = b''
         self.id = 0
         self._read()  # handshake
 
+    def _recv(self):
+        chunk = self.sock.recv(65536)
+        if not chunk:
+            raise ConnectionError('Firefox closed the Marionette connection')
+        return chunk
+
     def _read(self):
         while b':' not in self.buf:
-            self.buf += self.sock.recv(65536)
+            self.buf += self._recv()
         n, rest = self.buf.split(b':', 1)
         n = int(n)
         while len(rest) < n:
-            rest += self.sock.recv(65536)
+            rest += self._recv()
         self.buf = rest[n:]
         return json.loads(rest[:n])
 
@@ -68,22 +133,15 @@ def main():
     ap.add_argument('--screenshot')
     ap.add_argument('--show', action='store_true', help='show the Firefox window instead of headless')
     ap.add_argument('--timeout', type=int, default=180)
+    ap.add_argument('--rows', action='store_true', help='print every result row')
     a = ap.parse_args()
 
-    profile = tempfile.mkdtemp(prefix='mcz-ff-')
-    pathlib.Path(profile, 'user.js').write_text(
-        'user_pref("marionette.port", %d);\n'
-        'user_pref("browser.shell.checkDefaultBrowser", false);\n'
-        'user_pref("datareporting.policy.dataSubmissionEnabled", false);\n' % PORT)
-    args = [FIREFOX, '--marionette', '-no-remote', '-profile', profile]
-    if not a.show:
-        args.append('--headless')
-    ff = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    port = free_port()
+    profile = new_profile(port)
+    ff = launch(profile, headless=not a.show)
     try:
-        m = Marionette(PORT)
-        m.cmd('WebDriver:NewSession', {'capabilities': {}})
-        print('add-on:', m.cmd('Addon:Install', {'path': str(ROOT), 'temporary': True}).get('value'))
-        m.cmd('WebDriver:Navigate', {'url': a.deck})
+        m, addon = start_session(port, profile, a.deck)
+        print('add-on:', addon)
 
         button = None
         for _ in range(60):
@@ -109,39 +167,179 @@ def main():
             bar_png = a.screenshot.rsplit('.', 1)[0] + '-bar.png'
             pathlib.Path(bar_png).write_bytes(base64.b64decode(png))
             print('screenshot:', bar_png)
-        m.js("document.getElementById('mcz-stock-btn').shadowRoot.querySelector('.btn').click();")
+        panel_js = """
+          const r = document.getElementById('mcz-stock-host').shadowRoot;
+          const p = r.querySelector('.panel'), f = r.querySelector('footer'), b = r.querySelector('.body');
+          const rows = [...r.querySelectorAll('tbody tr')].filter(tr => !tr.hidden)
+            .map(tr => [...tr.cells].map(c => c.textContent));
+          const footer = f ? f.innerText : '';
+          return {hidden: !p || p.hidden, footer, body: b ? b.innerText.slice(0, 300) : '', rows,
+                  done: !!rows.length && !footer.startsWith('Checking') && !rows.some(r => r.includes('…'))};"""
 
-        end = time.time() + a.timeout
-        state = None
-        while time.time() < end:
-            state = m.js("""
-              const r=document.getElementById('mcz-stock-host').shadowRoot;
-              const f=r.querySelector('footer'); const b=r.querySelector('.body');
-              return {footer: f ? f.textContent : '', body: b ? b.innerText.slice(0, 300) : '',
-                      rows: [...r.querySelectorAll('tbody tr')].map(tr => [...tr.cells].map(c => c.textContent))};""")
-            m_ = state['footer'].split(' / ')
-            if len(m_) == 2 and m_[0] == m_[1].split(' ')[0] and state['rows']:
-                break
-            if not state['rows'] and 'HTTP' in state['body']:
-                break
-            time.sleep(1)
-        print('footer:', state['footer'] or state['body'])
-        for row in state['rows']:
+        def panel():
+            return m.js(panel_js)
+
+        def wait_done(started=False):
+            t0, end, seen_checking = time.time(), time.time() + a.timeout, started
+            while time.time() < end:
+                st = panel()
+                seen_checking = seen_checking or st['footer'].startswith('Checking')
+                if st['done'] and seen_checking:
+                    return st, time.time() - t0
+                if not st['rows'] and 'HTTP' in st['body']:
+                    return st, time.time() - t0
+                time.sleep(0.2)
+            return panel(), time.time() - t0
+
+        def click_main_button():
+            m.js("document.getElementById('mcz-stock-btn').shadowRoot.querySelector('.btn').click();")
+
+        def click_text(selector, text):
+            ok = m.js("""const [sel, text] = arguments;
+              const e = [...document.getElementById('mcz-stock-host').shadowRoot.querySelectorAll(sel)]
+                .find(x => x.textContent.includes(text) || (x.getAttribute('aria-label') || '').includes(text));
+              if (!e) return false; (e.querySelector('input') || e).click(); return true;""", selector, text)
+            if not ok:
+                raise SystemExit('FAIL: no %s with text %r' % (selector, text))
+
+        def set_foil(value):
+            m.js("""const s = document.getElementById('mcz-stock-host').shadowRoot.querySelector('select');
+              s.value = arguments[0]; s.dispatchEvent(new Event('change'));""", value)
+
+        def have(st, shop):
+            for line in st['footer'].splitlines():
+                if line.startswith(shop + ':'):
+                    return int(line.split(':', 1)[1].split('/')[0])
+            return None
+
+        fails = []
+
+        def check(cond, what):
+            print(('  ok   ' if cond else '  FAIL ') + what)
+            if not cond:
+                fails.append(what)
+
+        click_main_button()
+        st, t_first = wait_done()
+        print('first check: %.1fs' % t_first)
+        print('footer:\n  ' + st['footer'].replace('\n', '\n  '))
+        for row in (st['rows'] if a.rows else st['rows'][:8]):
             print('  ' + ' | '.join(row))
+        if not a.rows and len(st['rows']) > 8:
+            print('  … %d more rows (--rows to print all)' % (len(st['rows']) - 8))
+        errors = [r for r in st['rows'] if 'error' in r]
+        check(st['rows'] and not errors, 'all lookups succeeded (%d rows, %d with errors)' % (len(st['rows']), len(errors)))
+        base = {sh: have(st, sh) for sh in ('Černý rytíř', 'Najada')}
+        check(all(v is not None for v in base.values()), 'footer totals for both shops: %s' % base)
+
+        click_text('label', 'Include worse than NM')
+        worse = {sh: have(panel(), sh) for sh in base}
+        check(all(worse[k] >= base[k] for k in base), 'worse conditions: covered cards %s -> %s' % (base, worse))
+        click_text('label', 'Include worse than NM')
+        set_foil('foil')
+        foil = {sh: have(panel(), sh) for sh in base}
+        check(all(foil[k] <= base[k] for k in base), 'foil only: covered cards %s -> %s' % (base, foil))
+        set_foil('any')
+        check({sh: have(panel(), sh) for sh in base} == base, 'settings back to defaults restore the totals')
+
+        click_text('header button', 'Close')
+        check(panel()['hidden'], 'Close hides the panel')
+        click_main_button()
+        st2 = panel()
+        check(not st2['hidden'] and st2['done'] and have(st2, 'Najada') == base['Najada'],
+              'reopening shows the same results without re-checking')
+
+        layout_js = """
+          const r = document.getElementById('mcz-stock-host').shadowRoot, p = r.querySelector('.panel');
+          const pr = p.getBoundingClientRect();
+          const btn = document.getElementById('mcz-stock-btn');
+          const bar = btn && btn.parentElement ? btn.parentElement.closest('*') : null;
+          let fixedBar = bar; while (fixedBar && getComputedStyle(fixedBar).position !== 'fixed') fixedBar = fixedBar.parentElement;
+          const main = document.getElementById('maincontent');
+          return {vw: innerWidth, vh: innerHeight, panelLeft: Math.round(pr.left), panelWidth: Math.round(pr.width),
+                  panelTop: Math.round(pr.top), panelBottom: Math.round(pr.bottom), panelHeight: Math.round(pr.height),
+                  barTop: fixedBar ? Math.round(fixedBar.getBoundingClientRect().top) : null, hidden: p.hidden,
+                  docked: p.classList.contains('docked'),
+                  htmlMargin: getComputedStyle(document.documentElement).marginRight,
+                  barRight: fixedBar ? Math.round(fixedBar.getBoundingClientRect().right) : null,
+                  mainRight: main ? Math.round(main.getBoundingClientRect().right) : null,
+                  moved: document.querySelectorAll('[data-mcz-dock-right]').length,
+                  buttons: [...r.querySelectorAll('header button')].map(b => b.getAttribute('aria-label').split(/[:,]/)[0]
+                    + (b.getAttribute('aria-pressed') === 'true' ? ' (on)' : '')).join(' | ')};"""
+
+        exact = sum(1 for r in st2['rows'] for c in r[2:] if '⌖' in c)
+        check(exact > 0 and not any('★' in c for r in st2['rows'] for c in r), 'exact-printing mark is ⌖ (%d cells), no ★' % exact)
+
+        before = m.js(layout_js)
+        print('  floating layout:', before)
+        check(before['panelWidth'] <= before['vw'] / 2, 'floating panel is at most half the window wide (%d of %d px)'
+              % (before['panelWidth'], before['vw']))
+        check(before['panelHeight'] <= before['vh'] / 2 + 1, 'floating panel is at most half the window tall (%d of %d px)'
+              % (before['panelHeight'], before['vh']))
+        check(before['barTop'] is not None and before['panelBottom'] <= before['barTop'],
+              'floating panel ends above the purple deck bar (panel bottom %s, bar top %s)'
+              % (before['panelBottom'], before['barTop']))
+        click_text('header button', 'Dock to the side')
+        d = m.js(layout_js)
+        print('  docked layout:', d)
+        check(d['docked'] and d['htmlMargin'] == '%dpx' % d['panelWidth'],
+              'Dock: page gets a right margin as wide as the panel (%s)' % d['htmlMargin'])
+        check(d['barRight'] is not None and d['barRight'] <= d['panelLeft'] + 1,
+              'Dock: purple deck bar ends where the panel starts (%s <= %s)' % (d['barRight'], d['panelLeft']))
+        check(d['mainRight'] is not None and d['mainRight'] <= d['panelLeft'] + 1,
+              'Dock: deck content ends where the panel starts (%s <= %s)' % (d['mainRight'], d['panelLeft']))
+        if a.screenshot:
+            png = m.cmd('WebDriver:TakeScreenshot', {'full': False}).get('value')
+            dock_png = a.screenshot.rsplit('.', 1)[0] + '-docked.png'
+            pathlib.Path(dock_png).write_bytes(base64.b64decode(png))
+            print('screenshot:', dock_png)
+        click_text('header button', 'Close')
+        c = m.js(layout_js)
+        check(c['htmlMargin'] == before['htmlMargin'] and c['moved'] == 0 and c['barRight'] == before['barRight'],
+              'Close while docked gives the page its full width back')
+        click_main_button()
+        check(m.js(layout_js)['docked'], 'reopening keeps it docked')
+
+        m.cmd('WebDriver:Refresh')
+        for _ in range(60):
+            if m.js("const h=document.getElementById('mcz-stock-btn'); return !!h && !h.classList.contains('floating');"):
+                break
+            time.sleep(0.5)
+        click_main_button()
+        st3, t_cached = wait_done(started=True)
+        check(t_cached < max(3.0, t_first / 4) and have(st3, 'Najada') == base['Najada'],
+              'after page reload, results come from the cache (%.1fs vs %.1fs first time)' % (t_cached, t_first))
+
+        check(m.js(layout_js)['docked'], 'Dock setting is remembered after a page reload')
+        click_text('header button', 'click to float')
+        f = m.js(layout_js)
+        check(not f['docked'] and f['htmlMargin'] == before['htmlMargin'] and f['moved'] == 0
+              and f['barRight'] == before['barRight'], 'Float restores the page exactly (%s)' % f)
+
+        click_text('header button', 'Refresh')
+        st4, t_refresh = wait_done()
+        check(st4['done'] and not [r for r in st4['rows'] if 'error' in r],
+              'Refresh re-checks the shops (%.1fs)' % t_refresh)
+
+        check('just now' in st4['footer'], 'after Refresh the footer says "checked just now"')
+
+        n_rows = len(st4['rows'])
+        click_text('label', 'Skip basic lands')
+        st5, _ = wait_done()
+        added = [r[1] for r in st5['rows'] if r[1] not in {x[1] for x in st4['rows']}]
+        check(len(st5['rows']) > n_rows and st5['done'] and not [r for r in st5['rows'] if 'error' in r],
+              'unticking "Skip basic lands" checks the basics too (+%d rows: %s)' % (len(added), ', '.join(added)))
+        click_text('label', 'Skip basic lands')
+        check(len(panel()['rows']) == n_rows, 'ticking it again hides them')
+
         if a.screenshot:
             png = m.cmd('WebDriver:TakeScreenshot', {'full': False}).get('value')
             pathlib.Path(a.screenshot).write_bytes(base64.b64decode(png))
             print('screenshot:', a.screenshot)
-        errors = [r for r in state['rows'] if r and ('HTTP' in r[-1] or 'Error' in r[-1])]
-        print('RESULT:', 'FAIL (%d errors)' % len(errors) if errors or not state['rows'] else 'OK')
-        return 1 if errors or not state['rows'] else 0
+        print('RESULT:', 'FAIL (%d)' % len(fails) if fails else 'OK')
+        return 1 if fails else 0
     finally:
-        ff.terminate()
-        try:
-            ff.wait(10)
-        except subprocess.TimeoutExpired:
-            ff.kill()
-        shutil.rmtree(profile, ignore_errors=True)
+        stop(profile, ff)
 
 
 if __name__ == '__main__':
