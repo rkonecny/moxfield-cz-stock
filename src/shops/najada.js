@@ -24,7 +24,7 @@ const najada = {
   async search(name) {
     const front = name.split(' // ')[0].trim();
     let url = NAJADA_API + '?' + new URLSearchParams({
-      expansion__game: NAJADA_MTG_GAME, in_stock: 'true', q: front, o: 'price', limit: '100', offset: '0',
+      expansion__game: NAJADA_MTG_GAME, in_stock: 'true', q: front, o: 'price', limit: '50', offset: '0',
     });
     const out = [];
     for (let page = 0; url && page < NAJADA_MAX_PAGES; page++) {
@@ -50,7 +50,8 @@ const najada = {
           });
         }
       }
-      url = data.next;
+      // Follow the next page only if it's the same API endpoint.
+      url = typeof data.next === 'string' && data.next.startsWith(NAJADA_API) ? data.next : null;
     }
     return out;
   },

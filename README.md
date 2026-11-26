@@ -11,8 +11,9 @@ stock — and for how much — at the Czech shops **[Černý rytíř](https://ce
   ✔ enough / ⚠ not enough / — none, and ⌖ when the deck's exact printing (same set) is in stock.
 - Click a cell to open that shop's search for the card; hover it to see the cheapest copies.
 - Totals per shop (cards covered and price).
-- Filters, remembered between visits: boards (main, commander, sideboard), condition (Near Mint only or
-  worse conditions too), foil / non-foil, languages, skip basic lands.
+- Checks the commander(s), companion, main deck and sideboard (not the maybeboard).
+- Filters, remembered between visits: condition (Near Mint only or worse conditions too), foil / non-foil,
+  languages, skip basic lands.
 - **Dock** mode that narrows Moxfield so the panel sits beside the deck, or a compact floating panel.
 - Results cached for 1 hour; **Refresh** re-checks.
 
@@ -22,7 +23,7 @@ Works with public decks. Private decks are not supported yet.
 
 ### Temporary (for development)
 
-1. Open `about:debugging#/runtime/this-firefox` in Firefox (128 or newer).
+1. Open `about:debugging#/runtime/this-firefox` in Firefox (140 or newer).
 2. Click **Load Temporary Add-on…** and choose `manifest.json` from this folder.
 3. Open any deck on `moxfield.com/decks/…` and click **CZ stock**.
 
@@ -33,7 +34,11 @@ The add-on stays loaded until Firefox restarts.
 Firefox only installs signed add-ons permanently. Sign it as *unlisted* on
 [addons.mozilla.org](https://addons.mozilla.org/developers/) (for example with
 [`web-ext sign`](https://extensionworkshop.com/documentation/develop/web-ext-command-reference/#web-ext-sign))
-and install the resulting `.xpi`.
+and install the resulting `.xpi`. Build the package without the development files:
+
+```bash
+web-ext build --ignore-files "tools/**" "docs/**"
+```
 
 ## Development
 
@@ -42,8 +47,8 @@ No build step: plain JavaScript loaded directly by Firefox (Manifest V3).
 ```
 manifest.json            extension manifest
 src/rules.json           declarativeNetRequest rule (sets Origin for the Černý rytíř API)
-src/content.js           button and panel on moxfield.com (Shadow DOM)
-src/background.js        message handler, request queue, cache
+src/content.js           button and panel on moxfield.com (Shadow DOM), per-shop request queues
+src/background.js        shop requests (on behalf of the content script) and 1-hour cache
 src/match.js             card-name normalisation and matching
 src/shops/cernyrytir.js  Černý rytíř adapter
 src/shops/najada.js      Najada adapter
@@ -70,6 +75,15 @@ runs a headless smoke test: loads a deck, clicks the button and prints the resul
 Set `FIREFOX=/path/to/firefox` if Firefox is not at `/Applications/Firefox.app` (macOS default).
 
 See [docs/PLAN.md](docs/PLAN.md) for design notes and details of the shop APIs.
+
+## Privacy
+
+When you click **CZ stock**, the extension reads the open deck from Moxfield and sends the names of its cards
+to the Černý rytíř and Najada search APIs — nothing else, and nothing before you click. Nothing is sent to the
+author or any other server. Settings and the 1-hour result cache are stored locally in the browser.
+
+The Černý rytíř API only answers requests whose `Origin` is its own web shop, so `src/rules.json` sets that header
+on requests to `eshop-api.cernyrytir.eu` (declarativeNetRequest, limited to that one host).
 
 ## Disclaimer
 

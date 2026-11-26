@@ -47,7 +47,7 @@ const cernyrytir = {
           name: card.calculatedName || card.name,
           set: m ? m[1].toLowerCase() : '',
           scryfallId: card.scryfallId || '',
-          foil: finish !== 'REGULAR',
+          foil: finish === 'FOIL' || finish === 'ETCHED',
           condition: v.condition, // NM | LP | PL
           language: v.language,
           priceCzk: v.priceSellDiscounted != null ? v.priceSellDiscounted : v.priceSell,

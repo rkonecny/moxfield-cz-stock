@@ -173,7 +173,7 @@
       root = host.attachShadow({ mode: 'open' });
       root.append(el('style', {}, CSS));
       document.body.append(host);
-      if (state) { state = null; applyDock(); } // the page removed our panel: undo docking
+      if (state) { state.cancelled = true; state = null; applyDock(); } // the page removed our panel: undo docking
     }
     if (!btnHost) {
       btnHost = el('span', { id: BTN_ID });
@@ -200,7 +200,10 @@
 
   // Drop the open panel (if any) and give the page its full width back.
   function closeState() {
-    if (state) state.panel.remove();
+    if (state) {
+      state.cancelled = true; // stops its running check, so it doesn't keep querying the shops
+      state.panel.remove();
+    }
     state = null;
     applyDock();
   }
@@ -364,7 +367,13 @@
 
   async function search(shop, name, force) {
     for (let attempt = 0; ; attempt++) {
-      const res = await browser.runtime.sendMessage({ type: 'search', shop, name, force });
+      let res;
+      try {
+        res = await browser.runtime.sendMessage({ type: 'search', shop, name, force });
+      } catch (e) { // e.g. the extension was reloaded or updated
+        res = { ok: false, error: String((e && e.message) || e) };
+      }
+      if (!res) res = { ok: false, error: 'No answer from the extension' };
       if (res.ok || !res.retry || attempt >= 3) return res;
       await new Promise((r) => setTimeout(r, 2000 * (attempt + 1)));
     }
@@ -449,28 +458,35 @@
     s.progress = { done: 0, total: rows.length * SHOPS.length };
     const firstFetch = s.checkedAt;
     render();
-    // One queue per shop, each with shop.parallel workers, so a slow shop doesn't hold up the other.
-    await Promise.all(SHOPS.flatMap((shop) => {
-      const queue = rows.slice();
-      return Array.from({ length: shop.parallel }, async () => {
-        for (let row; (row = queue.shift());) {
-          row.res[shop.id] = await search(shop.id, row.c.name, !!force);
-          s.progress.done++;
-          renderRow(row);
-          renderFooter();
-        }
-      });
-    }));
-    // "checked N min ago" = age of the oldest result shown; results fetched just now count as now.
-    const times = rows.flatMap((r) => SHOPS.map((sh) => r.res[sh.id]))
-      .map((res) => (res && res.fromCache ? res.cachedAt : Date.now()));
-    if (firstFetch && only) times.push(firstFetch); // only some rows re-checked: the others keep their age
-    s.checkedAt = Math.min(...times);
-    s.progress = null;
-    s.running = false;
-    s.refresh.disabled = false;
-    s.refresh.classList.remove('spinning');
-    render();
+    try {
+      // One queue per shop, each with shop.parallel workers, so a slow shop doesn't hold up the other.
+      // A closed panel (s.cancelled) stops its workers after their current request.
+      await Promise.all(SHOPS.flatMap((shop) => {
+        const queue = rows.slice();
+        return Array.from({ length: shop.parallel }, async () => {
+          for (let row; !s.cancelled && (row = queue.shift());) {
+            const res = await search(shop.id, row.c.name, !!force);
+            if (s.cancelled) return;
+            row.res[shop.id] = res;
+            s.progress.done++;
+            renderRow(row);
+            renderFooter();
+          }
+        });
+      }));
+      if (s.cancelled) return;
+      // "checked N min ago" = age of the oldest result shown; results fetched just now count as now.
+      const times = rows.flatMap((r) => SHOPS.map((sh) => r.res[sh.id]))
+        .map((res) => (res && res.fromCache ? res.cachedAt : Date.now()));
+      if (firstFetch && only) times.push(firstFetch); // only some rows re-checked: the others keep their age
+      if (times.length) s.checkedAt = Math.min(...times);
+    } finally {
+      s.progress = null;
+      s.running = false;
+      s.refresh.disabled = false;
+      s.refresh.classList.remove('spinning');
+      if (!s.cancelled) render();
+    }
   }
 
   function renderRow(row) {

@@ -22,10 +22,12 @@ async function cachePrune() {
 }
 cachePrune().catch(() => {});
 
-browser.runtime.onMessage.addListener(async (msg) => {
+browser.runtime.onMessage.addListener(async (msg, sender) => {
+  if (sender.id !== browser.runtime.id) return undefined;
   if (msg && msg.type === 'search') {
+    if (!Object.hasOwn(SHOPS, msg.shop)) return { ok: false, error: 'Unknown shop ' + msg.shop };
+    if (typeof msg.name !== 'string' || !msg.name.trim()) return { ok: false, error: 'Missing card name' };
     const shop = SHOPS[msg.shop];
-    if (!shop) return { ok: false, error: 'Unknown shop ' + msg.shop };
     const key = cacheKey(msg.shop, msg.name);
     if (!msg.force) {
       const hit = await cacheGet(key).catch(() => null);
