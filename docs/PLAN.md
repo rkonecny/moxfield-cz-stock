@@ -84,24 +84,26 @@ src/background.js    message handler, queue, cache
 src/shops/cernyrytir.js
 src/shops/najada.js
 src/match.js         norm(), nameMatches(), pick cheapest / sum availability
-src/content.js       button + panel
-src/panel.css
-rules.json           declarativeNetRequest: fix Origin for cernyrytir
+src/content.js       button + panel (CSS inline, in the Shadow DOM)
+icons/icon.svg       extension icon
+src/rules.json       declarativeNetRequest: fix Origin for cernyrytir
 ```
 
 No build step — plain JS, loaded directly. `web-ext` (Mozilla's CLI) for running, linting and signing.
+
+## Testing
+
+`python3 tools/ff_test.py [deck_url] [--screenshot out.png] [--show]` runs headless Firefox with a
+throwaway profile via Marionette, loads the extension as a temporary add-on, clicks the button and prints the table.
+`python3 tools/run_firefox.py [url]` opens a normal Firefox window (throwaway profile) with the extension loaded.
 
 ## Milestones
 
 1. ✅ **Skeleton:** manifest + content script that shows the button on deck pages; loads via `about:debugging`.
 2. ✅ **Prove the risky bit:** background fetch to Černý rytíř works with the Origin rule
-   (`rules.json`, declarativeNetRequest — verified in Firefox 159, 121/121 cards checked without errors).
-
-Testing: `python3 tools/ff_test.py [deck_url] [--screenshot out.png] [--show]` runs headless Firefox with a
-throwaway profile via Marionette, loads the extension as a temporary add-on, clicks the button and prints the table.
-`python3 tools/run_firefox.py [url]` opens a normal Firefox window (throwaway profile) with the extension loaded.
-3. Read deck from Moxfield, list cards in the panel.
-4. Černý rytíř adapter + matching.
+   (`src/rules.json`, declarativeNetRequest — verified in Firefox 159, 121/121 cards checked without errors).
+3. ✅ Read deck from Moxfield, list cards in the panel.
+4. ✅ Černý rytíř adapter + matching.
 5. ✅ Najada adapter (names cleaned of printing suffixes like "(V.2 - …)", "/" → "//", Art Series and tokens excluded).
 6. ✅ Totals, filters, cache, links. Settings re-filter loaded results without new requests; 1-hour cache in
    `storage.local` (Refresh bypasses it); ⌖ = deck's exact set available; hover a cell for the cheapest copies.

@@ -1,0 +1,81 @@
+# Moxfield CZ Stock
+
+A Firefox extension that checks, for every card in a [Moxfield](https://moxfield.com) deck, whether it is in
+stock — and for how much — at the Czech shops **[Černý rytíř](https://cernyrytir.cz)** and
+**[Najada](https://najada.games)**.
+
+## Features
+
+- **CZ stock** button in Moxfield's deck bar; nothing is fetched until you click it.
+- Side panel with one column per shop: cheapest matching copy, number of copies available,
+  ✔ enough / ⚠ not enough / — none, and ⌖ when the deck's exact printing (same set) is in stock.
+- Click a cell to open that shop's search for the card; hover it to see the cheapest copies.
+- Totals per shop (cards covered and price).
+- Filters, remembered between visits: boards (main, commander, sideboard), condition (Near Mint only or
+  worse conditions too), foil / non-foil, languages, skip basic lands.
+- **Dock** mode that narrows Moxfield so the panel sits beside the deck, or a compact floating panel.
+- Results cached for 1 hour; **Refresh** re-checks.
+
+Works with public decks. Private decks are not supported yet.
+
+## Install
+
+### Temporary (for development)
+
+1. Open `about:debugging#/runtime/this-firefox` in Firefox (128 or newer).
+2. Click **Load Temporary Add-on…** and choose `manifest.json` from this folder.
+3. Open any deck on `moxfield.com/decks/…` and click **CZ stock**.
+
+The add-on stays loaded until Firefox restarts.
+
+### Permanent
+
+Firefox only installs signed add-ons permanently. Sign it as *unlisted* on
+[addons.mozilla.org](https://addons.mozilla.org/developers/) (for example with
+[`web-ext sign`](https://extensionworkshop.com/documentation/develop/web-ext-command-reference/#web-ext-sign))
+and install the resulting `.xpi`.
+
+## Development
+
+No build step: plain JavaScript loaded directly by Firefox (Manifest V3).
+
+```
+manifest.json            extension manifest
+src/rules.json           declarativeNetRequest rule (sets Origin for the Černý rytíř API)
+src/content.js           button and panel on moxfield.com (Shadow DOM)
+src/background.js        message handler, request queue, cache
+src/match.js             card-name normalisation and matching
+src/shops/cernyrytir.js  Černý rytíř adapter
+src/shops/najada.js      Najada adapter
+icons/icon.svg           extension icon
+docs/PLAN.md             design notes, shop API details, milestones
+tools/                   Firefox test helpers (Python 3, no dependencies)
+```
+
+Test helpers use Firefox's built-in Marionette protocol with a throwaway profile, so they need no Node,
+Selenium or geckodriver and never touch your own Firefox profile:
+
+```bash
+python3 tools/run_firefox.py [deck_url]
+```
+
+opens a normal Firefox window with the extension loaded.
+
+```bash
+python3 tools/ff_test.py [deck_url] [--screenshot out.png] [--show] [--rows]
+```
+
+runs a headless smoke test: loads a deck, clicks the button and prints the results table.
+
+Set `FIREFOX=/path/to/firefox` if Firefox is not at `/Applications/Firefox.app` (macOS default).
+
+See [docs/PLAN.md](docs/PLAN.md) for design notes and details of the shop APIs.
+
+## Disclaimer
+
+Unofficial project, not affiliated with Moxfield, Černý rytíř or Najada. It uses the shops' public web APIs,
+which may change without notice. Prices and stock shown are only indicative — always check on the shop's site.
+
+## License
+
+[MIT](LICENSE)

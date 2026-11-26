@@ -1,4 +1,18 @@
+# OS / editors
 .DS_Store
+.idea/
+.vscode/
+*.swp
+# Extension builds
 *.xpi
+*.zip
 web-ext-artifacts/
 node_modules/
+# Python
+__pycache__/
+*.pyc
+# Local secrets (web-ext sign credentials etc.)
+.env
+.env.*
+# Claude Code local settings
+.claude/settings.local.json
