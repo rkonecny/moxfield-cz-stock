@@ -30,6 +30,16 @@
         "https://moxfield.com/*"
       ],
       "js": [
+        "src/page-hook.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": [
+        "https://moxfield.com/*"
+      ],
+      "js": [
         "src/content.js"
       ],
       "run_at": "document_idle"

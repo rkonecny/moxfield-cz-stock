@@ -116,5 +116,121 @@ throwaway profile via Marionette, loads the extension as a temporary add-on, cli
 - ~~Language~~ → decided: English only, other languages optional in settings.
 - ~~Foil~~ → decided: foil + non-foil, cheapest wins; switchable in settings.
 - ~~Maybeboard~~ → decided: left out.
-- Private decks: Moxfield needs your login token for those — support later if needed.
+- ~~Private decks~~ → planned, see "Next: private decks and owned cards" below.
 - Later, maybe: "send missing cards to BulkBuy" / add to cart directly.
+
+## Next: private decks and owned cards
+
+Two features, one mechanism:
+
+- **Private decks**: price your own private decks, not only public and unlisted ones.
+- **Skip owned cards**: subtract the copies you already have in your Moxfield collection, so the panel
+  shows only what you still need to buy. This works on any deck you open, including other people's.
+
+### What Moxfield does (checked 2026-11-26)
+
+- The deck page loads the deck from `GET https://api2.moxfield.com/v3/decks/all/<publicId>`.
+  Our own request with `credentials: 'include'` only sends cookies; Moxfield authenticates with an
+  `Authorization: Bearer …` header that its own frontend adds, so a private deck fails for us.
+  *(Not yet confirmed for the deck request itself; the viewer request below definitely has the header.)*
+- On **every** deck page load (whatever the deck's collection setting, own deck or someone else's)
+  the page also requests `GET https://api2.moxfield.com/v2/decks/all/<publicId>/viewer`, with the
+  `Authorization` header. The response holds, besides `isOwner`, `viewSettings` and so on:
+
+  ```
+  "collection": {
+    "<uniqueCardId>": [            // one entry per printing / finish / condition you own
+      { "name": "Asmoranomardicadaistinaculdacar", "set": "mh2", "quantity": 4,
+        "assignedQuantity": 0,      // copies assigned to other decks
+        "availableQuantity": 4,     // copies not assigned anywhere
+        "assignedHereQuantity": 0,  // copies assigned to this deck
+        "isProxy": false, "game": "paper", ... }
+    ], ...
+  }
+  ```
+
+  Only cards from this deck seem to be listed (3 entries in the example). There is no wishlist info.
+
+### Approach: read the responses the page already gets
+
+The extension never calls these endpoints itself and never sees the login token. It reads the responses
+that Moxfield's own code receives.
+
+1. **`src/page-hook.js`**: a new content script with `"world": "MAIN"` and `"run_at": "document_start"`
+   (Firefox supports both since 128; we require 140). It runs inside the page before Moxfield's code and
+   wraps `XMLHttpRequest` (Moxfield loads both with XHR, checked 2026-11-26; logged out there is no
+   `/viewer` request at all). For responses whose URL matches `/v3/decks/all/<id>` or
+   `/v2/decks/all/<id>/viewer` it adds a `load` listener and reads the response text, so the page's own
+   handling is untouched, and an error in our code can't break the page (all of it in try/catch).
+   - It keeps the last parsed deck and viewer JSON per deck id, and passes them to the isolated content
+     script with `window.postMessage({ source: 'mcz-hook', kind: 'deck' | 'viewer', id, data })`.
+   - Because `content.js` starts later (`document_idle`) and may miss the first messages, the hook also
+     answers a `{ source: 'mcz-content', kind: 'ask', id }` message by sending what it has for that id.
+   - Only plain card data crosses over: the hook strips everything except what we use, and never sends
+     request headers.
+2. **`content.js`** listens for those messages, keyed by deck id (Moxfield switches decks without
+   reloading the page, so responses for other decks must not be mixed up). It treats them as untrusted
+   page data: it checks the shape and only uses names, numbers and set codes (rendered with
+   `textContent`, as today).
+3. **Loading the deck** (`loadDeck`): use the captured deck JSON if there is one for this id (ask the hook,
+   wait up to ~2 s for an in-flight request), otherwise fall back to today's own request. That still covers
+   public decks if capturing ever breaks. If both fail with 401/403/404: "This deck is private. Reload the
+   page and open the panel again."
+4. **Owned quantities**: from the viewer JSON, add up per card name across all entries:
+   - `owned = Σ quantity` (default), or, with the setting "Don't count copies used in other decks":
+     `owned = Σ (availableQuantity + assignedHereQuantity)`.
+   - Proxies (`isProxy`) and non-paper entries (`game !== 'paper'`) don't count.
+   - Name match: Moxfield gives the same names in both responses, so plain string equality (DFCs are
+     "Front // Back" in both); fall back to `norm()` from `match.js` if that turns out wrong.
+5. **Panel**: each card gets `need = max(0, qty − owned)`.
+   - Setting **"Skip cards I own"** (in the gear menu, off by default). When on, `evaluate()`, the ✔/⚠ marks and the totals
+     use `need` instead of `qty`; the `#` column shows e.g. `2 / 4` with a tooltip "own 2 of 4".
+   - Fully owned cards are shown dimmed with "owned" in the shop columns, and are not sent to the shops at
+     all, which also makes the check faster. Turning the setting off fetches them on demand (generalise the existing
+     "basics unchecked" logic in `render()` into "rows not checked yet").
+   - The footer adds "you own N cards (not counted)".
+   - No viewer data (logged out, request failed): the setting is shown disabled with an explanation, and
+     everything works as today.
+6. **Housekeeping**: `manifest.json` gets the second content script. No new permissions are needed: the
+   hook runs in the page and Moxfield's API is the page's own. README: private decks and owned cards are
+   supported when logged in. AMO: still only `websiteContent`; the collection data stays in the tab and in
+   memory and is never stored or sent anywhere. The shop cache is unchanged (shops are still searched by
+   card name only).
+
+### Alternative considered
+
+Firefox's `webRequest.filterResponseData` could read the same responses from the background script
+without touching the page's `fetch`. It needs new permissions (`webRequest`, `webRequestBlocking`, host
+access to `api2.moxfield.com`), and a bug in it can stall Moxfield's own loading, because the filter has to
+pass every byte through. The page hook is less invasive. Keep this as the fallback if
+Moxfield ever makes wrapping `fetch` unreliable.
+
+### Steps
+
+8. **Spike**: in Firefox, check whether Moxfield uses `fetch` or XHR, confirm the private-deck request has
+   the `Authorization` header, and confirm the `/viewer` publicId matches the URL's. Then a minimal
+   `page-hook.js` that only logs the two captured responses.
+9. **Private decks**: messaging between hook and content script, `loadDeck` with captured data + fallback,
+   deck switching without reload.
+10. **Owned cards**: owned counts, the two settings, `need` in the table and totals, skipping fully owned
+    cards in the shop queue.
+11. **Docs and review**: README, this plan, AMO notes; re-run `tools/ff_test.py` on a public deck (logged
+    out, so it checks the fallback path).
+
+### Testing
+
+`tools/ff_test.py` uses a throwaway, logged-out profile, so it can only check that public decks still work
+and that the panel degrades cleanly without viewer data. Private decks and owned cards need a manual test
+in your own logged-in Firefox (temporary add-on via `about:debugging`):
+
+- your private deck: loads, prices shown;
+- your public deck with some cards owned, setting off/on, "copies in other decks" off/on;
+- someone else's public deck: owned cards subtracted;
+- switching between decks without reloading: each panel shows its own deck and ownership;
+- logged out: works as today, setting disabled.
+
+### Decided
+
+- "Skip cards I own" is off by default.
+- Fully owned cards are shown dimmed.
+- Wishlist: not in the viewer response, so left out.

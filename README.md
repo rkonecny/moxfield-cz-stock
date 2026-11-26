@@ -16,10 +16,15 @@ stock — and for how much — at the Czech shops **[Černý rytíř](https://ce
 - Checks the commander(s), companion, main deck and sideboard (not the maybeboard).
 - Filters, remembered between visits: condition (Near Mint only or worse conditions too), foil / non-foil,
   languages, skip basic lands.
+- **Skip cards I own** (off by default): when you are logged in to Moxfield, subtract the copies in your
+  Moxfield collection, so prices and totals cover only what you still need. Fully owned cards are dimmed
+  and not checked. Works on other people's decks too. Optionally, copies assigned to your other decks
+  don't count as owned. Proxies never count. The collection is read when the deck page loads, so after
+  adding cards to your collection, **reload the deck page** for the extension to count them.
 - **Dock** mode that narrows Moxfield so the panel sits beside the deck, or a compact floating panel.
 - Results cached for 1 hour; **Refresh** re-checks.
 
-Works with public decks. Private decks are not supported yet.
+Works with public and unlisted decks, and with your own private decks when you are logged in to Moxfield.
 
 ## Install
 
@@ -49,6 +54,7 @@ No build step: plain JavaScript loaded directly by Firefox (Manifest V3).
 ```
 manifest.json            extension manifest
 src/rules.json           declarativeNetRequest rule (sets Origin for the Černý rytíř API)
+src/page-hook.js         runs in the Moxfield page: passes on the deck and collection data Moxfield loads
 src/content.js           button and panel on moxfield.com (Shadow DOM), per-shop request queues
 src/background.js        shop requests (on behalf of the content script) and 1-hour cache
 src/match.js             card-name normalisation and matching
@@ -83,6 +89,11 @@ See [docs/PLAN.md](docs/PLAN.md) for design notes and details of the shop APIs.
 When you click **CZ stock**, the extension reads the open deck from Moxfield and sends the names of its cards
 to the Černý rytíř and Najáda search APIs — nothing else, and nothing before you click. Nothing is sent to the
 author or any other server. Settings and the 1-hour result cache are stored locally in the browser.
+
+To support private decks and owned cards, `src/page-hook.js` runs inside the Moxfield page and reads the deck
+and collection data that Moxfield's own page requests anyway (as you, when you are logged in). It passes only
+card names, set codes and quantities to the extension; it never reads or stores your login token, and the
+collection counts are kept in memory for the open tab only.
 
 The Černý rytíř API only answers requests whose `Origin` is its own web shop, so `src/rules.json` sets that header
 on requests to `eshop-api.cernyrytir.eu` (declarativeNetRequest, limited to that one host).

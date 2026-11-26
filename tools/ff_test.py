@@ -224,6 +224,22 @@ def main():
 
         check(not seen_floating, 'button never showed up outside the purple bar while the page loaded')
 
+        # src/page-hook.js caught Moxfield's own deck request: ask it the way content.js does.
+        hook = m.cmd('WebDriver:ExecuteAsyncScript', {'script': """
+          const done = arguments[arguments.length - 1];
+          const id = location.pathname.split('/')[2];
+          const t = setTimeout(() => done(null), 3000);
+          window.addEventListener('message', (ev) => {
+            const d = ev.data;
+            if (d && d.source === 'mcz-hook' && d.kind === 'deck' && d.id === id) {
+              clearTimeout(t);
+              const cards = Object.values(d.data.boards || {}).reduce((n, b) => n + Object.keys(b.cards || {}).length, 0);
+              done({name: d.data.name, cards});
+            }
+          });
+          window.postMessage({source: 'mcz-content', kind: 'ask', id}, location.origin);""", 'args': []}).get('value')
+        check(bool(hook and hook['cards']), "page hook captured the deck from Moxfield's own request (%s)" % hook)
+
         settings_js = """
           const r = document.getElementById('mcz-stock-host').shadowRoot;
           const g = [...r.querySelectorAll('header button')].find(b => b.getAttribute('aria-label').startsWith('Settings'));
@@ -246,6 +262,10 @@ def main():
         check(not m.js(settings_js)['open'], 'settings are hidden when the panel opens')
         click_text('header button', 'Settings')
         check(m.js(settings_js)['open'], 'the gear button shows the settings')
+        owned_ui = m.js("""return [...document.getElementById('mcz-stock-host').shadowRoot.querySelectorAll('.settings label')]
+          .slice(-2).map(l => ({text: l.textContent, disabled: l.querySelector('input').disabled, title: l.title}));""")
+        check(len(owned_ui) == 2 and owned_ui[0]['text'] == 'Skip cards I own' and all(x['disabled'] for x in owned_ui),
+              'logged out: the owned-cards settings are shown but disabled (%s)' % owned_ui)
         click_text('label', 'Include worse than NM')
         check(m.js(settings_js)['dot'], 'gear shows a dot while a setting differs from the defaults')
         worse = {sh: have(panel(), sh) for sh in base}
@@ -257,6 +277,45 @@ def main():
         set_foil('any')
         check({sh: have(panel(), sh) for sh in base} == base, 'settings back to defaults restore the totals')
         check(not m.js(settings_js)['dot'], 'no dot on the gear with default settings')
+        # Owned cards: we are logged out, so feed content.js a made-up viewer message like page-hook.js sends:
+        # all copies of card A owned (but assigned to other decks), 1 copy of card B, and a proxy of card C.
+        rows0 = panel()['rows']
+        a_name = rows0[0][1]
+        b_row = next((r for r in rows0[1:] if int(r[0]) >= 2), rows0[1])
+        c_name = next(r[1] for r in rows0 if r[1] not in (a_name, b_row[1]))
+        m.js("""const [a, aQty, b, c] = arguments;
+          window.postMessage({source: 'mcz-hook', kind: 'viewer', id: location.pathname.split('/')[2], data: {collection: [
+            {name: a, quantity: aQty, availableQuantity: 0, assignedHereQuantity: 0, isProxy: false, game: 'paper'},
+            {name: b, quantity: 1, availableQuantity: 1, assignedHereQuantity: 0, isProxy: false, game: 'paper'},
+            {name: c, quantity: 9, availableQuantity: 9, assignedHereQuantity: 0, isProxy: true, game: 'paper'}]}},
+            location.origin);""", a_name, int(rows0[0][0]), b_row[1], c_name)
+        time.sleep(0.3)
+        owned_ui = m.js("""return [...document.getElementById('mcz-stock-host').shadowRoot.querySelectorAll('.settings label')]
+          .slice(-2).map(l => l.querySelector('input').disabled);""")
+        check(owned_ui == [False, True], 'with collection data, "Skip cards I own" is enabled (%s)' % owned_ui)
+        click_text('label', 'Skip cards I own')
+        row_js = """const n = arguments[0];
+          const tr = [...document.getElementById('mcz-stock-host').shadowRoot.querySelectorAll('tbody tr')]
+            .find(t => t.cells[1].textContent === n);
+          return {cells: [...tr.cells].map(c => c.textContent), owned: tr.classList.contains('owned')};"""
+        ra, rb, rc = (m.js(row_js, n) for n in (a_name, b_row[1], c_name))
+        footer = panel()['footer']
+        check(ra['owned'] and ra['cells'][2:] == ['owned', 'owned'], 'fully owned card is dimmed and marked owned (%s)' % ra)
+        # In a singleton deck the 1 owned copy covers card B completely.
+        check(rb['cells'][0] == '%d/%s' % (int(b_row[0]) - 1, b_row[0]) and rb['owned'] == (b_row[0] == '1'),
+              'owning 1 copy: the # column shows copies to buy / in deck (%s)' % rb['cells'][:2])
+        check(not rc['owned'] and '/' not in rc['cells'][0], 'proxies do not count as owned (%s)' % rc['cells'][:2])
+        check('you own %d cards (not counted)' % (int(rows0[0][0]) + 1) in footer, 'footer counts owned cards')
+        click_text('label', 'Not copies in my other decks')
+        ra2 = m.js(row_js, a_name)  # it was checked before "Skip cards I own" went on, so results are there
+        check(not ra2['owned'] and 'owned' not in ra2['cells'] and '…' not in ra2['cells'],
+              'copies assigned to other decks stop counting (%s)' % ra2['cells'])
+        click_text('label', 'Not copies in my other decks')
+        click_text('label', 'Skip cards I own')
+        check({sh: have(panel(), sh) for sh in base} == base and not m.js(row_js, a_name)['owned'],
+              'turning "Skip cards I own" off restores the totals')
+        check(not m.js(settings_js)['dot'], 'no dot on the gear after turning the owned settings off')
+
         click_text('header button', 'Settings')
         check(not m.js(settings_js)['open'], 'the gear button hides the settings again')
 

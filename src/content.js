@@ -17,6 +17,8 @@
     otherLanguages: false,  // false = English only
     foil: 'any',            // any | nonfoil | foil
     skipBasics: true,
+    skipOwned: false,       // true = subtract the copies in your Moxfield collection
+    freeCopiesOnly: false,  // true = copies assigned to other decks don't count as owned
     docked: false,          // true = panel sits beside the page instead of over it
   };
 
@@ -31,25 +33,100 @@
     return m && !['public', 'personal', 'following', 'liked'].includes(m[1]) ? m[1] : null;
   }
 
+  // Deck and viewer data captured from Moxfield's own requests by src/page-hook.js (which runs in the page,
+  // so it also sees private decks and your collection counts). deck id -> { deck, viewer }
+  const captured = new Map();
+  const isObj = (x) => !!x && typeof x === 'object';
+
+  window.addEventListener('message', (ev) => {
+    const d = ev.data;
+    if (ev.source !== window || !isObj(d) || d.source !== 'mcz-hook') return;
+    if (typeof d.id !== 'string' || !isObj(d.data) || !['deck', 'viewer'].includes(d.kind)) return;
+    const entry = captured.get(d.id) || {};
+    entry[d.kind] = d.data;
+    captured.set(d.id, entry);
+    if (d.kind === 'viewer' && state && state.deckId === d.id && state.deck) {
+      applyOwned();
+      render();
+    }
+  });
+
+  function askHook(id) {
+    window.postMessage({ source: 'mcz-content', kind: 'ask', id }, location.origin);
+  }
+
+  async function capturedDeck(id, waitMs) {
+    askHook(id);
+    for (const end = Date.now() + waitMs; Date.now() < end;) {
+      const e = captured.get(id);
+      if (e && e.deck) return e.deck;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    return null;
+  }
+
   async function loadDeck(id) {
-    const r = await fetch('https://api2.moxfield.com/v3/decks/all/' + id, { credentials: 'include' });
-    if (!r.ok) throw new Error('Moxfield deck API: HTTP ' + r.status);
-    const deck = await r.json();
+    let deck = await capturedDeck(id, 2000);
+    if (!deck) { // capture missed (or broke): read it ourselves; works for public and unlisted decks
+      const r = await fetch('https://api2.moxfield.com/v3/decks/all/' + id, { credentials: 'include' });
+      if ([401, 403, 404].includes(r.status)) {
+        throw new Error('Could not read this deck (HTTP ' + r.status + '). If it is private, make sure you are ' +
+          'logged in to Moxfield, reload the page and open the panel again.');
+      }
+      if (!r.ok) throw new Error('Moxfield deck API: HTTP ' + r.status);
+      deck = await r.json();
+    }
     const byName = new Map();
     for (const b of BOARDS) {
       const board = deck.boards && deck.boards[b];
       for (const e of Object.values((board && board.cards) || {})) {
-        const c = e.card || {};
+        const c = (e && e.card) || {};
+        if (typeof c.name !== 'string' || !(e.quantity > 0)) continue;
         const prev = byName.get(c.name);
         if (prev) prev.qty += e.quantity;
         else byName.set(c.name, {
-          name: c.name, qty: e.quantity, set: (c.set || '').toLowerCase(),
-          basic: /^Basic Land/.test(c.type_line || ''),
+          name: c.name, qty: e.quantity, set: String(c.set || '').toLowerCase(),
+          basic: /^Basic Land/.test(c.type_line || ''), owned: 0,
         });
       }
     }
-    return { name: deck.name, cards: [...byName.values()].sort((a, b) => a.name.localeCompare(b.name)) };
+    return { name: String(deck.name || ''), cards: [...byName.values()].sort((a, b) => a.name.localeCompare(b.name)) };
   }
+
+  // ---------- owned cards (from the viewer data) ----------
+
+  const num = (x) => (Number.isFinite(x) && x > 0 ? x : 0);
+
+  // Copies you own per card name, all printings together. Proxies and non-paper copies don't count.
+  // With "freeCopiesOnly", copies assigned to other decks don't count either.
+  function ownedByName(viewer) {
+    const map = new Map();
+    for (const e of (viewer && Array.isArray(viewer.collection) ? viewer.collection : [])) {
+      if (!isObj(e) || typeof e.name !== 'string' || e.isProxy || (e.game && e.game !== 'paper')) continue;
+      const n = prefs.freeCopiesOnly ? num(e.availableQuantity) + num(e.assignedHereQuantity) : num(e.quantity);
+      map.set(e.name, (map.get(e.name) || 0) + n);
+    }
+    return map;
+  }
+
+  function viewerFor(id) {
+    const e = captured.get(id);
+    return e && e.viewer;
+  }
+
+  // Sets c.owned on every card of the open deck (0 when there is no viewer data).
+  function applyOwned() {
+    if (!state || !state.deck) return;
+    const owned = ownedByName(viewerFor(state.deckId));
+    for (const c of state.deck.cards) c.owned = owned.get(c.name) || 0;
+    updateOwnedSettings();
+  }
+
+  const ownedActive = () => !!(prefs.skipOwned && state && viewerFor(state.deckId));
+  // Copies still to buy.
+  const need = (c) => (ownedActive() ? Math.max(0, c.qty - c.owned) : c.qty);
+  // Rows that take part in the check: not a skipped basic, not fully owned.
+  const active = (r) => !(prefs.skipBasics && r.c.basic) && need(r.c) > 0;
 
   // ---------- prefs ----------
 
@@ -114,6 +191,8 @@
     th { position: sticky; top: 0; background: #26272d; font-weight: 600; }
     td.q { width: 2.5em; text-align: right; color: #aaa; }
     td.s { white-space: nowrap; }
+    tr.owned td { opacity: .45; }
+    .settings label.off { opacity: .5; cursor: default; }
     a { color: inherit; text-decoration: none; }
     a:hover { text-decoration: underline; }
     .ok { color: #6fcf7f; } .some { color: #f0b24a; } .none { color: #777; } .err { color: #ff7b7b; }
@@ -371,10 +450,11 @@
     return true;
   }
 
-  // Cheapest copies first until qty is covered -> { have, cost, cheapest, exact, fit }
+  // Cheapest copies first until the copies still needed are covered -> { have, cost, cheapest, exact, fit }
   function evaluate(offers, card) {
     const fit = offers.filter(fits).sort((a, b) => a.priceCzk - b.priceCzk);
-    let left = card.qty, cost = 0;
+    const want = need(card);
+    let left = want, cost = 0;
     for (const o of fit) {
       if (left <= 0) break;
       const take = Math.min(left, o.available);
@@ -383,7 +463,8 @@
     }
     return {
       fit,
-      have: card.qty - left,
+      want,
+      have: want - left,
       available: fit.reduce((s, o) => s + o.available, 0),
       cost,
       cheapest: fit.length ? fit[0].priceCzk : null,
@@ -422,16 +503,41 @@
     openPanel(deckId);
   }
 
-  function checkbox(key, label) {
-    return el('label', {}, el('input', {
+  function checkbox(key, label, title) {
+    return el('label', { title }, el('input', {
       type: 'checkbox', checked: !!prefs[key],
-      onchange: (e) => { prefs[key] = e.target.checked; savePrefs(); render(); markSettings(); },
+      onchange: (e) => {
+        prefs[key] = e.target.checked;
+        savePrefs();
+        if (key === 'freeCopiesOnly' || key === 'skipOwned') applyOwned();
+        render();
+        markSettings();
+      },
     }), label);
+  }
+
+  const OWNED_TITLE = 'Subtract the copies in your Moxfield collection; fully owned cards are dimmed and not checked';
+  const NO_VIEWER_TITLE = 'Needs your Moxfield collection: log in to Moxfield and reload the deck page';
+
+  // The owned-cards settings work only with viewer data (logged in); the second one only with the first on.
+  function updateOwnedSettings() {
+    if (!state || !state.ownedLabels) return;
+    const has = !!viewerFor(state.deckId);
+    const [skip, free] = state.ownedLabels;
+    for (const [label, on, title] of [
+      [skip, has, has ? OWNED_TITLE : NO_VIEWER_TITLE],
+      [free, has && prefs.skipOwned, has ? 'Copies assigned to your other decks are not counted as owned' : NO_VIEWER_TITLE],
+    ]) {
+      label.querySelector('input').disabled = !on;
+      label.classList.toggle('off', !on);
+      label.title = title;
+    }
   }
 
   function markSettings() {
     if (!state) return;
-    const changed = ['worseConditions', 'otherLanguages', 'foil', 'skipBasics']
+    updateOwnedSettings();
+    const changed = ['worseConditions', 'otherLanguages', 'foil', 'skipBasics', 'skipOwned', 'freeCopiesOnly']
       .some((k) => prefs[k] !== DEFAULT_PREFS[k]);
     state.settingsBtn.classList.toggle('changed', changed);
     const label = changed ? 'Settings (some differ from the defaults)' : 'Settings';
@@ -459,7 +565,9 @@
       checkbox('worseConditions', 'Include worse than NM'),
       checkbox('otherLanguages', 'Include non-English'),
       foil,
-      checkbox('skipBasics', 'Skip basic lands'));
+      checkbox('skipBasics', 'Skip basic lands'),
+      checkbox('skipOwned', 'Skip cards I own', OWNED_TITLE),
+      checkbox('freeCopiesOnly', 'Not copies in my other decks'));
     const settingsBtn = iconButton('settings', 'Settings', () => {
       settings.hidden = !settings.hidden;
       settingsBtn.setAttribute('aria-pressed', String(!settings.hidden));
@@ -471,6 +579,7 @@
       settings, body, footer);
     root.append(panel);
     state = { deckId, panel, body, footer, title, refresh, dockBtn, settingsBtn,
+      ownedLabels: [...settings.querySelectorAll('label')].slice(-2),
       rows: [], running: false, checkedAt: null };
     markSettings();
     applyDock();
@@ -479,6 +588,7 @@
       const deck = await loadDeck(deckId);
       if (!state || state.panel !== panel) return; // panel was replaced meanwhile
       state.deck = deck;
+      applyOwned();
       title.textContent = 'CZ stock · ' + deck.name;
       title.title = deck.name;
       const tbody = el('tbody');
@@ -488,9 +598,10 @@
         tbody));
       state.rows = deck.cards.map((c) => {
         const cells = SHOPS.map(() => el('td', { class: 's muted' }, '…'));
-        const tr = el('tr', {}, el('td', { class: 'q' }, String(c.qty)), el('td', {}, c.name), ...cells);
+        const qtyCell = el('td', { class: 'q' }, String(c.qty));
+        const tr = el('tr', {}, qtyCell, el('td', {}, c.name), ...cells);
         tbody.append(tr);
-        return { c, tr, cells, res: {} };
+        return { c, tr, qtyCell, cells, res: {} };
       });
       await fetchAll(false);
     } catch (e) {
@@ -516,7 +627,10 @@
     s.refresh.disabled = false; // clickable while running: it stops the check
     s.refresh.classList.add('spinning');
     setLabel(s.refresh, STOP_LABEL);
-    const rows = only || s.rows.filter((r) => !(prefs.skipBasics && r.c.basic));
+    const rows = only || s.rows.filter(active);
+    // Rows left out now (skipped basics, fully owned cards) get checked later if a setting brings them back.
+    if (!only) for (const r of s.rows) r.excluded = !rows.includes(r);
+    else for (const r of rows) r.excluded = false;
     if (!resume) for (const r of rows) r.res = {};
     // Per shop, the rows still without a result from that shop.
     const queues = SHOPS.map((shop) => rows.filter((r) => !r.res[shop.id]));
@@ -559,17 +673,34 @@
   }
 
   function renderRow(row) {
-    row.tr.hidden = prefs.skipBasics && row.c.basic;
+    const c = row.c;
+    row.tr.hidden = prefs.skipBasics && c.basic;
+    const want = need(c);
+    const fullyOwned = want === 0;
+    row.tr.classList.toggle('owned', fullyOwned);
+    if (ownedActive() && c.owned > 0) {
+      row.qtyCell.textContent = `${want}/${c.qty}`;
+      row.qtyCell.title = `Buying ${want} of ${c.qty}: you own ${c.owned}`;
+    } else {
+      row.qtyCell.textContent = String(c.qty);
+      row.qtyCell.removeAttribute('title');
+    }
     row.ev = {};
     SHOPS.forEach((shop, i) => {
       const cell = row.cells[i];
       const res = row.res[shop.id];
+      if (fullyOwned) {
+        cell.className = 's muted';
+        cell.textContent = 'owned';
+        cell.title = `You own ${c.owned} of ${c.qty}: not checked`;
+        return;
+      }
       if (!res) {
         cell.className = 's muted';
-        if (state.running) {
+        if (state.running && !row.excluded) {
           cell.textContent = '…';
           cell.removeAttribute('title');
-        } else if (state.stoppedAt && !(prefs.skipBasics && row.c.basic)) {
+        } else if (state.stoppedAt && active(row)) {
           cell.textContent = '?';
           cell.title = 'Not checked: the check was stopped. Click ↻ to continue.';
         } else {
@@ -595,7 +726,7 @@
           : 'Not in stock';
         return;
       }
-      const enough = ev.have >= row.c.qty;
+      const enough = ev.have >= want;
       cell.className = 's ' + (enough ? 'ok' : 'some');
       const kids = [link(`${czk(ev.cheapest)} · ${ev.available} ks ${enough ? '✔' : '⚠'}`)];
       if (ev.exact) {
@@ -616,15 +747,15 @@
       return;
     }
     const rows = s.rows.filter((r) => !(prefs.skipBasics && r.c.basic));
-    const wanted = rows.reduce((n, r) => n + r.c.qty, 0);
+    const wanted = rows.reduce((n, r) => n + need(r.c), 0);
     const lines = SHOPS.map((shop) => {
       let have = 0, cost = 0, missing = 0, errors = 0;
       for (const r of rows) {
         const ev = r.ev && r.ev[shop.id];
         const res = r.res[shop.id];
         if (res && !res.ok) errors++;
-        if (!ev) { missing += r.c.qty; continue; }
-        have += ev.have; cost += ev.cost; missing += r.c.qty - ev.have;
+        if (!ev) { missing += need(r.c); continue; }
+        have += ev.have; cost += ev.cost; missing += ev.want - ev.have;
       }
       return el('div', {}, el('b', {}, shop.label + ': '),
         `${have} / ${wanted} cards · ${czk(cost)}` + (errors ? ` · ${errors} errors` : ''));
@@ -633,14 +764,19 @@
     let neither = 0;
     for (const r of rows) {
       const best = Math.max(0, ...SHOPS.map((sh) => (r.ev && r.ev[sh.id] ? r.ev[sh.id].have : 0)));
-      neither += Math.max(0, r.c.qty - best);
+      neither += Math.max(0, need(r.c) - best);
+    }
+    let ownedNote = '';
+    if (ownedActive()) {
+      const owned = rows.reduce((n, r) => n + Math.min(r.c.owned, r.c.qty), 0);
+      ownedNote = ` · you own ${owned} card${owned === 1 ? '' : 's'} (not counted)`;
     }
     lines.push(el('div', { class: 'muted' },
-      `Not available at either shop: ${neither} card${neither === 1 ? '' : 's'}` +
+      `Not available at either shop: ${neither} card${neither === 1 ? '' : 's'}` + ownedNote +
       (s.checkedAt ? ` · checked ${ago(s.checkedAt)}` : '')));
     if (s.stoppedAt) {
-      const pairs = rows.length * SHOPS.length;
-      const checked = rows.reduce((n, r) => n + SHOPS.filter((sh) => r.res[sh.id]).length, 0);
+      const pairs = rows.filter(active).length * SHOPS.length;
+      const checked = rows.filter(active).reduce((n, r) => n + SHOPS.filter((sh) => r.res[sh.id]).length, 0);
       lines.unshift(el('div', { class: 'some' },
         `Stopped: ${checked} of ${pairs} lookups done — totals cover only what was checked (? = not checked). Click ↻ to continue.`));
     }
@@ -654,8 +790,9 @@
 
   function render() {
     if (!state) return;
-    // Basics skipped on the first check have no results yet: fetch them when the box is unticked.
-    const unchecked = prefs.skipBasics ? [] : state.rows.filter((r) => r.c.basic && !Object.keys(r.res).length);
+    // Rows left out of the last check (skipped basics, fully owned cards) have no results yet:
+    // fetch them once a setting brings them back.
+    const unchecked = state.rows.filter((r) => r.excluded && active(r) && !Object.keys(r.res).length);
     for (const r of state.rows) renderRow(r);
     renderFooter();
     if (unchecked.length && !state.running && state.checkedAt) fetchAll(false, unchecked);
