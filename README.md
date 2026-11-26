@@ -4,6 +4,8 @@ A Firefox extension that checks, for every card in a [Moxfield](https://moxfield
 stock — and for how much — at the Czech shops **[Černý rytíř](https://cernyrytir.cz)** and
 **[Najáda](https://najada.games)**.
 
+![CZ stock panel on a Moxfield deck, showing price and stock per card at Černý rytíř and Najáda](docs/screenshot.webp)
+
 ## Features
 
 - **CZ stock** button in Moxfield's deck bar; nothing is fetched until you click it.
