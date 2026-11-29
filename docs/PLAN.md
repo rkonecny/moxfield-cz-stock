@@ -91,13 +91,22 @@ src/shops/cernyrytir.js
 src/shops/najada.js
 src/match.js         norm(), nameMatches(), pick cheapest / sum availability
 src/content.js       button + panel (CSS inline, in the Shadow DOM)
+src/logic.js         deck reading, owned copies, offer filters, cheapest fill / mix (pure, unit-tested)
+src/page-hook.js     page world: passes on the deck and viewer data Moxfield loads
+test/                Node unit tests (node --test), no network
 icons/icon.svg       extension icon
 src/rules.json       declarativeNetRequest: fix Origin for cernyrytir
 ```
 
-No build step — plain JS, loaded directly. `web-ext` (Mozilla's CLI) for running, linting and signing.
+No build step — plain JS, loaded directly. `web-ext` (Mozilla's CLI, a dev dependency in package.json)
+for running, linting and building; its ignore list lives under `webExt` in package.json.
 
 ## Testing
+
+`npm test` (Node's built-in runner, no dependencies) loads the source files into a `vm` context with fake
+`fetch` / `browser.storage` and checks the logic offline: `src/logic.js`, `src/match.js`, both shop adapters
+against canned responses (name filtering, Najáda's order limit and paging, 429 → retry) and the background
+cache (TTL, force, startup prune, errors not cached). `npm run lint` runs `web-ext lint` (AMO's validator).
 
 `python3 tools/ff_test.py [deck_url] [--screenshot out.png] [--show]` runs headless Firefox with a
 throwaway profile via Marionette, loads the extension as a temporary add-on, clicks the button and prints the table.

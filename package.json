@@ -1,0 +1,26 @@
+{
+  "name": "moxfield-cz-stock",
+  "private": true,
+  "description": "Development scripts only: the extension itself has no build step and no dependencies.",
+  "license": "MIT",
+  "scripts": {
+    "test": "node --test test/",
+    "lint": "web-ext lint",
+    "check": "npm test && npm run lint",
+    "start": "web-ext run --start-url https://moxfield.com/decks/YAC51MrA7kW1cXPsVAjTKw",
+    "build": "web-ext build --overwrite-dest"
+  },
+  "devDependencies": {
+    "web-ext": "10.8.0"
+  },
+  "webExt": {
+    "ignoreFiles": [
+      "docs",
+      "test",
+      "tools",
+      "package.json",
+      "package-lock.json",
+      "README.md"
+    ]
+  }
+}

@@ -1,10 +1,10 @@
-/* Content script on moxfield.com: "CZ stock" button on deck pages + results panel. */
+/* Content script on moxfield.com: "CZ stock" button on deck pages + results panel.
+ * Deck reading, owned copies and pricing live in src/logic.js (loaded before this file). */
 'use strict';
 
 (function () {
   const HOST_ID = 'mcz-stock-host';
   const BTN_ID = 'mcz-stock-btn';
-  const BOARDS = ['commanders', 'companions', 'mainboard', 'sideboard']; // maybeboard is never included
   // parallel = requests at a time to that shop. Černý rytíř rate-limits (HTTP 429), Najáda is slow
   // per request (~3 s) but handled 6 at once without slowing down (tested 2026-11-26).
   const SHOPS = [
@@ -77,38 +77,10 @@
       if (!r.ok) throw new Error('Moxfield deck API: HTTP ' + r.status);
       deck = await r.json();
     }
-    const byName = new Map();
-    for (const b of BOARDS) {
-      const board = deck.boards && deck.boards[b];
-      for (const e of Object.values((board && board.cards) || {})) {
-        const c = (e && e.card) || {};
-        if (typeof c.name !== 'string' || !(e.quantity > 0)) continue;
-        const prev = byName.get(c.name);
-        if (prev) prev.qty += e.quantity;
-        else byName.set(c.name, {
-          name: c.name, qty: e.quantity, set: String(c.set || '').toLowerCase(),
-          basic: /^Basic Land/.test(c.type_line || ''), owned: 0,
-        });
-      }
-    }
-    return { name: String(deck.name || ''), cards: [...byName.values()].sort((a, b) => a.name.localeCompare(b.name)) };
+    return deckCards(deck);
   }
 
   // ---------- owned cards (from the viewer data) ----------
-
-  const num = (x) => (Number.isFinite(x) && x > 0 ? x : 0);
-
-  // Copies you own per card name, all printings together. Proxies and non-paper copies don't count.
-  // With "freeCopiesOnly", copies assigned to other decks don't count either.
-  function ownedByName(viewer) {
-    const map = new Map();
-    for (const e of (viewer && Array.isArray(viewer.collection) ? viewer.collection : [])) {
-      if (!isObj(e) || typeof e.name !== 'string' || e.isProxy || (e.game && e.game !== 'paper')) continue;
-      const n = prefs.freeCopiesOnly ? num(e.availableQuantity) + num(e.assignedHereQuantity) : num(e.quantity);
-      map.set(e.name, (map.get(e.name) || 0) + n);
-    }
-    return map;
-  }
 
   function viewerFor(id) {
     const e = captured.get(id);
@@ -118,7 +90,7 @@
   // Sets c.owned on every card of the open deck (0 when there is no viewer data).
   function applyOwned() {
     if (!state || !state.deck) return;
-    const owned = ownedByName(viewerFor(state.deckId));
+    const owned = ownedByName(viewerFor(state.deckId), prefs.freeCopiesOnly);
     for (const c of state.deck.cards) c.owned = owned.get(c.name) || 0;
     updateOwnedSettings();
   }
@@ -217,19 +189,28 @@
     return e;
   }
 
+  // Icon shapes (24×24): a string is a <path d>, an object a <circle>.
   const ICONS = {
-    refresh: '<path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><path d="M21 3v5h-5"/>',
-    pin: '<path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/>',
-    close: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
-    stop: '<circle cx="12" cy="12" r="10"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/>',
-    settings: '<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>',
+    refresh: ['M21 12a9 9 0 1 1-2.64-6.36L21 8', 'M21 3v5h-5'],
+    pin: ['M12 17v5', 'M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z'],
+    close: ['M18 6 6 18', 'm6 6 12 12'],
+    stop: [{ cx: 12, cy: 12, r: 10 }, 'm15 9-6 6', 'm9 9 6 6'],
+    settings: ['M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z', { cx: 12, cy: 12, r: 3 }],
   };
 
   // icons: one name, or several (each svg gets class i-<name>; CSS decides which one shows).
   function iconButton(icons, label, onclick) {
     const b = el('button', { onclick, title: label, 'aria-label': label });
-    b.innerHTML = [].concat(icons) // static markup
-      .map((i) => `<svg class="i-${i}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[i]}</svg>`).join('');
+    const svg = (tag, attrs) => {
+      const e = document.createElementNS('http://www.w3.org/2000/svg', tag);
+      for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+      return e;
+    };
+    for (const i of [].concat(icons)) {
+      const s = svg('svg', { class: 'i-' + i, viewBox: '0 0 24 24', 'aria-hidden': 'true' });
+      for (const shape of ICONS[i]) s.append(typeof shape === 'string' ? svg('path', { d: shape }) : svg('circle', shape));
+      b.append(s);
+    }
     return b;
   }
 
@@ -443,47 +424,9 @@
 
   window.addEventListener('resize', () => { if (state) { docked = -1; applyDock(); } });
 
-  // ---------- matching against the settings ----------
+  // ---------- matching against the settings (see src/logic.js) ----------
 
-  function fits(o) {
-    if (!prefs.worseConditions && o.condition !== 'NM') return false;
-    if (!prefs.otherLanguages && o.language !== 'EN') return false;
-    if (prefs.foil === 'nonfoil' && o.foil) return false;
-    if (prefs.foil === 'foil' && !o.foil) return false;
-    return true;
-  }
-
-  const byPrice = (a, b) => a.priceCzk - b.priceCzk;
-
-  // Take the cheapest copies first until `want` are covered (offers sorted by price).
-  // -> { have, cost, taken: [{ o, n }] }
-  function fill(offers, want) {
-    let left = want, cost = 0;
-    const taken = [];
-    for (const o of offers) {
-      if (left <= 0) break;
-      const n = Math.min(left, o.available);
-      if (n <= 0) continue;
-      taken.push({ o, n });
-      cost += n * o.priceCzk;
-      left -= n;
-    }
-    return { have: want - left, cost, taken };
-  }
-
-  // One shop's offers for a card -> { fit, want, have, cost, taken, available, cheapest, exact }
-  function evaluate(offers, card) {
-    const fit = offers.filter(fits).sort(byPrice);
-    const want = need(card);
-    return {
-      fit,
-      want,
-      ...fill(fit, want),
-      available: fit.reduce((s, o) => s + o.available, 0),
-      cheapest: fit.length ? fit[0].priceCzk : null,
-      exact: !!card.set && fit.some((o) => o.set === card.set),
-    };
-  }
+  const evaluate = (offers, card) => evaluateOffers(offers, need(card), card.set, prefs);
 
   // "2× 30 Kč + 1× 45 Kč"
   const takenLine = (taken) => taken.map(({ o, n }) => `${n}× ${czk(o.priceCzk)}`).join(' + ');
@@ -788,8 +731,7 @@
     for (const r of rows) {
       const want = need(r.c);
       if (!want || !r.ev) continue;
-      const offers = SHOPS.flatMap((sh) => (r.ev[sh.id] ? r.ev[sh.id].fit : [])).sort(byPrice);
-      const f = fill(offers, want);
+      const f = cheapestMix(SHOPS.map((sh) => r.ev[sh.id]), want);
       mixHave += f.have;
       mixCost += f.cost;
       for (const { o, n } of f.taken) mixByShop[o.shop] += n * o.priceCzk;

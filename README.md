@@ -45,26 +45,51 @@ Firefox only installs signed add-ons permanently. Sign it as *unlisted* on
 and install the resulting `.xpi`. Build the package without the development files:
 
 ```bash
-web-ext build --ignore-files "tools/**" "docs/**"
+npm install
 ```
+
+```bash
+npm run build
+```
+
+The package lands in `web-ext-artifacts/` (development files are left out by the `webExt` settings in
+`package.json`).
 
 ## Development
 
-No build step: plain JavaScript loaded directly by Firefox (Manifest V3).
+No build step: plain JavaScript loaded directly by Firefox (Manifest V3). Node is only needed for the
+development scripts below.
 
 ```
 manifest.json            extension manifest
 src/rules.json           declarativeNetRequest rule (sets Origin for the Černý rytíř API)
 src/page-hook.js         runs in the Moxfield page: passes on the deck and collection data Moxfield loads
 src/content.js           button and panel on moxfield.com (Shadow DOM), per-shop request queues
+src/logic.js             deck reading, owned copies, offer filters and pricing (no DOM, unit-tested)
 src/background.js        shop requests (on behalf of the content script) and 1-hour cache
 src/match.js             card-name normalisation and matching
 src/shops/cernyrytir.js  Černý rytíř adapter
 src/shops/najada.js      Najáda adapter
 icons/icon.svg           extension icon
 docs/PLAN.md             design notes, shop API details, milestones
+test/                    unit tests (Node, no network, no Firefox)
 tools/                   Firefox test helpers (Python 3, no dependencies)
+package.json             development scripts (web-ext, tests); not part of the extension
 ```
+
+After `npm install`:
+
+| Command | What it does |
+| --- | --- |
+| `npm test` | unit tests: pricing, settings, deck and collection reading, name matching, both shop adapters against canned API responses, the background cache. About a second, no network. |
+| `npm run lint` | `web-ext lint`, the same validator addons.mozilla.org runs on upload |
+| `npm run check` | both of the above |
+| `npm start` | `web-ext run`: Firefox with the extension, reloaded on every file change |
+| `npm run build` | the package to sign |
+
+The unit tests load the real source files into a Node `vm` context the way Firefox loads them (plain
+scripts sharing one scope), with `fetch` and `browser.storage` replaced by fakes. The content script's
+UI isn't covered there; the Firefox smoke test below covers it against live data.
 
 Test helpers use Firefox's built-in Marionette protocol with a throwaway profile, so they need no Node,
 Selenium or geckodriver and never touch your own Firefox profile:
