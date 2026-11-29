@@ -5,8 +5,16 @@
 // Boards that are checked; the maybeboard never is.
 const DECK_BOARDS = ['commanders', 'companions', 'mainboard', 'sideboard'];
 
-// Moxfield deck JSON -> { name, cards: [{ name, qty, set, basic, owned }] }, one entry per card name
-// (the same card in several boards or printings is added up), sorted by name.
+// The image Moxfield itself shows for a printing (its card id + image version).
+function moxfieldImage(card) {
+  if (!card || typeof card.id !== 'string' || !/^[A-Za-z0-9_-]+$/.test(card.id)) return '';
+  return `https://assets.moxfield.net/cards/card-${card.id}-normal.webp` +
+    (Number.isInteger(card.image_seq) ? '?' + card.image_seq : '');
+}
+
+// Moxfield deck JSON -> { name, cards: [{ name, qty, set, cn, finish, image, basic, owned }] }, one entry per
+// card name (the same card in several boards or printings is added up; the first printing is the one shown),
+// sorted by name.
 function deckCards(deck) {
   const byName = new Map();
   for (const b of DECK_BOARDS) {
@@ -17,8 +25,8 @@ function deckCards(deck) {
       const prev = byName.get(c.name);
       if (prev) prev.qty += e.quantity;
       else byName.set(c.name, {
-        name: c.name, qty: e.quantity, set: String(c.set || '').toLowerCase(),
-        basic: /^Basic Land/.test(c.type_line || ''), owned: 0,
+        name: c.name, qty: e.quantity, set: String(c.set || '').toLowerCase(), cn: String(c.cn || ''),
+        finish: String(e.finish || ''), image: moxfieldImage(c), basic: /^Basic Land/.test(c.type_line || ''), owned: 0,
       });
     }
   }
@@ -90,4 +98,25 @@ function evaluateOffers(offers, want, set, prefs) {
 // Cheapest copies across shops: evs = each shop's evaluateOffers() result (missing ones skipped).
 function cheapestMix(evs, want) {
   return fillCheapest(evs.flatMap((ev) => (ev ? ev.fit : [])).sort(byPrice), want);
+}
+
+// Where the hover preview of a shop's printing goes -> { left, top, width } (viewport px).
+// slot: Moxfield's own card preview (null if missing); panel: our panel; both DOMRect-like.
+// Over Moxfield's preview when it is fully on screen and clear of the panel; otherwise beside the panel.
+const PREVIEW_WIDTH = 250, PREVIEW_GAP = 12;
+const CARD_RATIO = 680 / 488; // height / width of a card image
+function previewPlacement(slot, panel, vw, vh) {
+  const overlaps = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+  if (slot && slot.width >= 100 && slot.left >= 0 && slot.right <= vw && slot.top >= 0 && slot.bottom <= vh &&
+      !(panel && overlaps(slot, panel))) {
+    return { left: Math.round(slot.left), top: Math.round(slot.top), width: Math.round(slot.width) };
+  }
+  const width = PREVIEW_WIDTH;
+  const height = Math.round(width * CARD_RATIO) + 30; // image + caption
+  const clamp = (x, lo, hi) => Math.max(lo, Math.min(x, hi));
+  if (!panel) return { left: PREVIEW_GAP, top: PREVIEW_GAP, width };
+  // Left of the panel if there is room, else right of it, else over the page's left edge.
+  let left = panel.left - PREVIEW_GAP - width;
+  if (left < PREVIEW_GAP) left = panel.right + PREVIEW_GAP + width <= vw - PREVIEW_GAP ? panel.right + PREVIEW_GAP : PREVIEW_GAP;
+  return { left: Math.round(left), top: Math.round(clamp(panel.top, PREVIEW_GAP, vh - height - PREVIEW_GAP)), width };
 }

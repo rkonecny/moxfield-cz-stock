@@ -16,8 +16,15 @@ On a Moxfield deck page, on request, show for each card whether it is in stock
 
    - Cell = cheapest in-stock copy that matches the filters, plus how many are available across all matching
      copies. Setting "Price for all copies" (off by default): for cards needing several copies, show what they
-     cost together instead, taking pricier copies once the cheap ones run out. The cell may wrap between price
-     and stock, so the table fits the panel instead of scrolling sideways.
+     cost together instead, taking pricier copies once the cheap ones run out. Cells stay on one line; only
+     when the table would scroll sideways (narrow panel) may they wrap between price and stock.
+   - Hovering a shop's cell shows that shop's cheapest matching printing: drawn from our own Shadow DOM host
+     exactly over Moxfield's card image (`.deckview-image-container .deckview-image-wrapper`, Moxfield's own
+     readable class names; its DOM is never changed), with a caption (shop · price · condition · set). When that
+     image is missing or not fully on screen (narrow window, visual view, scrolled away) it goes beside the panel.
+     Hovering the card name shows the deck's printing the same way ("In deck · set #number · foil"), using
+     Moxfield's own image `assets.moxfield.net/cards/card-<card.id>-normal.webp?<card.image_seq>`.
+     Moxfield's CSP is only `block-all-mixed-content` (checked 2026-11-29), so Scryfall images load.
    - ✔ enough copies for the deck's quantity, ⚠ some but not enough, — none.
    - A ⌖ marks when the *exact printing* from the deck (same set) is available (not ★ — that reads as "foil").
    - Clicking a cell opens that shop's search for the card in a new tab.
@@ -64,6 +71,8 @@ moxfield.com tab                         extension background script
 - `POST https://eshop-api.cernyrytir.eu/api/public/card/list?eshop_mode=STANDARD`, body as in BulkBuy's `searchCard()`.
 - Results include `name`, `scryfallId`, `eshopCardId.internalCardsFoil`, and `internalCards[]` with
   `condition`, `language`, `priceSell` / `priceSellDiscounted`, `availEshopQty`.
+- Image: `https://cards.scryfall.io/normal/front/<id[0]>/<id[1]>/<scryfallId>.jpg` (`internalCards[].imageUri`
+  is only a relative path like `4ED/291.jpg`).
 - **Gotcha:** it returns `403 Invalid CORS request` for any `Origin` other than its own site — including
   `moz-extension://…`. Without an Origin header, or with `Origin: https://cernyrytir.cz`, it works.
   → the extension uses a `declarativeNetRequest` rule (or blocking `webRequest`, which Firefox still allows
@@ -73,9 +82,9 @@ moxfield.com tab                         extension background script
 ### Najáda
 - `GET https://najada.games/api/v1/najada2/catalog/mtg-singles/?expansion__game=40e972fe-c136-4d66-b61a-89f6be0f93d5&in_stock=true&q=<name>&o=price&limit=50&offset=0`
 - No CORS headers at all → background script with host permission is fine.
-- Each result: `name`, `expansion.short_code`, `image_url` (contains the Scryfall id), `articles[]` with
-  `condition` (NM/EX/…), `language_code`, `effective_price_czk`, `total_availability`,
-  `additional_properties.is_foil`.
+- Each result: `name`, `expansion.short_code`, `image_url` (Scryfall's image; Cardmarket's for some
+  products), `articles[]` with `condition` (NM/EX/…), `language_code`, `effective_price_czk`,
+  `total_availability`, `additional_properties.is_foil`, `image_url` (usually null; a photo of that copy).
 - Search is fuzzy (`q=Lightning Bolt` also returns "Emeritus of Conflict // Lightning Bolt") → filter by exact name.
 - Stock = `total_availability`. It is the number Najáda's own site shows in brackets next to the price
   (e.g. Arcane Signet (Dwarvish), HOC: site "(4)", total 4). `immediate_availability` was 0 on all 215

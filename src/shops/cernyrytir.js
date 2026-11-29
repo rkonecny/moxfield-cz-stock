@@ -3,6 +3,11 @@
 
 const CERNYRYTIR_API = 'https://eshop-api.cernyrytir.eu/api/public/card/list?eshop_mode=STANDARD';
 
+// Scryfall's image of a printing (front face) from its id: cards.scryfall.io/normal/front/a/b/ab….jpg
+function scryfallImage(id) {
+  return /^[0-9a-f-]{36}$/.test(id || '') ? `https://cards.scryfall.io/normal/front/${id[0]}/${id[1]}/${id}.jpg` : '';
+}
+
 const cernyrytir = {
   id: 'cernyrytir',
   label: 'Černý rytíř',
@@ -11,7 +16,7 @@ const cernyrytir = {
     return 'https://cernyrytir.cz/search?q=' + encodeURIComponent(name);
   },
 
-  // -> [{ shop, name, set, foil, condition, language, priceCzk, available }]
+  // -> [{ shop, name, set, scryfallId, image, foil, condition, language, priceCzk, available }]
   async search(name) {
     const front = name.split(' // ')[0].trim();
     const off = (keys) => Object.fromEntries(keys.map((k) => [k, false]));
@@ -47,6 +52,7 @@ const cernyrytir = {
           name: card.calculatedName || card.name,
           set: m ? m[1].toLowerCase() : '',
           scryfallId: card.scryfallId || '',
+          image: scryfallImage(card.scryfallId),
           foil: finish === 'FOIL' || finish === 'ETCHED',
           condition: v.condition, // NM | LP | PL
           language: v.language,

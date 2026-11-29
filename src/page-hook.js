@@ -18,7 +18,10 @@
       const cards = {};
       for (const [k, e] of Object.entries((board && board.cards) || {})) {
         const c = (e && e.card) || {};
-        cards[k] = { quantity: e.quantity, card: { name: c.name, set: c.set, type_line: c.type_line } };
+        cards[k] = {
+          quantity: e.quantity, finish: e.finish,
+          card: { name: c.name, set: c.set, cn: c.cn, type_line: c.type_line, id: c.id, image_seq: c.image_seq },
+        };
       }
       boards[b] = { cards };
     }

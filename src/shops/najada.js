@@ -20,7 +20,7 @@ const najada = {
     return 'https://www.najada.games/en/single-cards/magic-the-gathering/sell/search?q=' + encodeURIComponent(name);
   },
 
-  // -> [{ shop, name, set, foil, condition, language, priceCzk, available }]
+  // -> [{ shop, name, set, image, foil, condition, language, priceCzk, available }]
   async search(name) {
     const front = name.split(' // ')[0].trim();
     let url = NAJADA_API + '?' + new URLSearchParams({
@@ -42,6 +42,7 @@ const najada = {
             shop: 'najada',
             name: full,
             set: (exp.short_code || '').toLowerCase(),
+            image: a.image_url || card.image_url || '', // usually Scryfall's; the copy's own photo if it has one
             foil: !!(a.additional_properties && a.additional_properties.is_foil),
             condition: a.condition, // NM | EX | GD | LP | PL | HP
             language: a.language_code,

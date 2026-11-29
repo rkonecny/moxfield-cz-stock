@@ -6,11 +6,13 @@ const { load, plain } = require('./helpers');
 
 const get = load(['src/logic.js']);
 const deckCards = get('deckCards');
+const moxfieldImage = get('moxfieldImage');
 const ownedByName = get('ownedByName');
 const offerFits = get('offerFits');
 const fillCheapest = get('fillCheapest');
 const evaluateOffers = get('evaluateOffers');
 const cheapestMix = get('cheapestMix');
+const previewPlacement = get('previewPlacement');
 
 const DEFAULTS = { worseConditions: false, otherLanguages: false, foil: 'any' };
 const offer = (priceCzk, available, more = {}) =>
@@ -23,7 +25,7 @@ test('deckCards: adds up a card across boards, skips the maybeboard and empty en
     boards: {
       commanders: { cards: { a: entry('Zur', 1) } },
       mainboard: { cards: {
-        b: entry('Lightning Bolt', 2),
+        b: { ...entry('Lightning Bolt', 2, { id: 'J9OvR', image_seq: 334977851, cn: '146' }), finish: 'foil' },
         c: entry('Island', 10, { type_line: 'Basic Land — Island' }),
         d: entry('Zero Copies', 0),
         e: { quantity: 1, card: {} }, // no name
@@ -35,11 +37,21 @@ test('deckCards: adds up a card across boards, skips the maybeboard and empty en
   assert.deepEqual(plain(deckCards(deck)), {
     name: 'Test',
     cards: [
-      { name: 'Island', qty: 10, set: 'm10', basic: true, owned: 0 },
-      { name: 'Lightning Bolt', qty: 3, set: 'm10', basic: false, owned: 0 }, // first printing's set wins
-      { name: 'Zur', qty: 1, set: 'm10', basic: false, owned: 0 },
+      { name: 'Island', qty: 10, set: 'm10', cn: '', finish: '', image: '', basic: true, owned: 0 },
+      // the first printing is the one shown
+      { name: 'Lightning Bolt', qty: 3, set: 'm10', cn: '146', finish: 'foil',
+        image: 'https://assets.moxfield.net/cards/card-J9OvR-normal.webp?334977851', basic: false, owned: 0 },
+      { name: 'Zur', qty: 1, set: 'm10', cn: '', finish: '', image: '', basic: false, owned: 0 },
     ],
   });
+});
+
+test('moxfieldImage: the image Moxfield shows for a printing, nothing for an odd id', () => {
+  assert.equal(moxfieldImage({ id: 'loWKe', image_seq: 322882301 }), 'https://assets.moxfield.net/cards/card-loWKe-normal.webp?322882301');
+  assert.equal(moxfieldImage({ id: 'loWKe' }), 'https://assets.moxfield.net/cards/card-loWKe-normal.webp');
+  assert.equal(moxfieldImage({ id: '../x' }), '');
+  assert.equal(moxfieldImage({}), '');
+  assert.equal(moxfieldImage(undefined), '');
 });
 
 test('deckCards: tolerates a deck without boards', () => {
@@ -136,4 +148,43 @@ test('cheapestMix: takes the cheaper shop first and skips shops without a result
   const mix = cheapestMix([rytir, najada, undefined], 2);
   assert.equal(mix.cost, 20 + 30);
   assert.deepEqual(plain(mix.taken.map(({ o }) => o.shop)), ['najada', 'cernyrytir']);
+});
+
+// ---------- hover preview placement ----------
+
+const rect = (left, top, width, height) => ({ left, top, width, height, right: left + width, bottom: top + height });
+const VW = 1366, VH = 768;
+const floating = rect(794, 270, 560, 340); // panel bottom right
+
+test('previewPlacement: over Moxfield\'s card image when it is fully on screen', () => {
+  assert.deepEqual(plain(previewPlacement(rect(51, 100, 251, 350), floating, VW, VH)), { left: 51, top: 100, width: 251 });
+});
+
+test('previewPlacement: beside the panel when Moxfield\'s image is missing, hidden or off screen', () => {
+  const beside = { left: 794 - 12 - 250, top: 270, width: 250 };
+  assert.deepEqual(plain(previewPlacement(null, floating, VW, VH)), beside);
+  assert.deepEqual(plain(previewPlacement(rect(0, 0, 0, 0), floating, VW, VH)), beside); // display: none
+  assert.deepEqual(plain(previewPlacement(rect(51, 600, 251, 350), floating, VW, VH)), beside); // below the fold
+  assert.deepEqual(plain(previewPlacement(rect(51, -200, 251, 350), floating, VW, VH)), beside); // scrolled past
+});
+
+test('previewPlacement: beside the panel when the panel covers Moxfield\'s image', () => {
+  const p = previewPlacement(rect(900, 100, 251, 350), floating, VW, VH);
+  assert.equal(p.width, 250);
+  assert.equal(p.left, 794 - 12 - 250);
+});
+
+test('previewPlacement: stays inside the window', () => {
+  const docked = rect(866, 0, 500, VH);
+  const p = previewPlacement(null, docked, VW, VH);
+  assert.equal(p.top, 12); // panel top 0 -> clamped to the margin
+  assert.ok(p.left >= 12 && p.left + p.width <= docked.left);
+  // a panel low in a short window: moved up so the whole card shows
+  const low = previewPlacement(null, rect(794, 500, 560, 200), VW, 700);
+  assert.ok(low.top + Math.round(250 * 680 / 488) + 30 <= 700 - 12);
+  // no room left of the panel: to its right
+  const right = previewPlacement(null, rect(100, 100, 300, 300), 1000, VH);
+  assert.equal(right.left, 412);
+  // no room on either side: the left edge of the page
+  assert.equal(previewPlacement(null, rect(100, 100, 700, 300), 900, VH).left, 12);
 });

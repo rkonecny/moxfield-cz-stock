@@ -17,19 +17,21 @@ const article = (more = {}) => ({
   condition: 'NM', language_code: 'EN', effective_price_czk: 25, total_availability: 3, per_user_limit: 12,
   additional_properties: { is_foil: false }, ...more,
 });
-const najadaCard = (name, articles, code = 'M10') => ({ name, expansion: { short_code: code }, articles });
+const najadaCard = (name, articles, code = 'M10') =>
+  ({ name, expansion: { short_code: code }, image_url: 'https://cards.scryfall.io/normal/front/a/b/ab.jpg', articles });
 
 test('Najáda: keeps in-stock copies of the card, in the common shape', async () => {
   const { najada, calls } = adapters(() => ({ json: { next: null, results: [
     najadaCard('Lightning Bolt', [article(), article({ total_availability: 0 })]),
     najadaCard('Lightning Bolt (Retro Frame)', [article({ effective_price_czk: 60, condition: 'EX', language_code: 'DE',
-      additional_properties: { is_foil: true } })], '2X2'),
+      additional_properties: { is_foil: true }, image_url: 'https://najada.example/photo.webp' })], '2X2'),
     najadaCard('Emeritus of Conflict // Lightning Bolt', [article()]), // fuzzy hit, other card
   ] } }));
   const out = await najada.search('Lightning Bolt');
   assert.deepEqual(plain(out), [
-    { shop: 'najada', name: 'Lightning Bolt', set: 'm10', foil: false, condition: 'NM', language: 'EN', priceCzk: 25, available: 3 },
-    { shop: 'najada', name: 'Lightning Bolt (Retro Frame)', set: '2x2', foil: true, condition: 'EX', language: 'DE', priceCzk: 60, available: 3 },
+    { shop: 'najada', name: 'Lightning Bolt', set: 'm10', image: 'https://cards.scryfall.io/normal/front/a/b/ab.jpg', foil: false, condition: 'NM', language: 'EN', priceCzk: 25, available: 3 },
+    // the copy's own photo wins over the card's image
+    { shop: 'najada', name: 'Lightning Bolt (Retro Frame)', set: '2x2', image: 'https://najada.example/photo.webp', foil: true, condition: 'EX', language: 'DE', priceCzk: 60, available: 3 },
   ]);
   const url = new URL(calls[0].url);
   assert.equal(url.searchParams.get('q'), 'Lightning Bolt');
@@ -84,10 +86,12 @@ test('Najáda: search link for the shop site', () => {
 
 // ---------- Černý rytíř ----------
 
+const ID = 'e3285e6b-3e79-4d7c-bf96-d920f973b122';
+const IMG = 'https://cards.scryfall.io/normal/front/e/3/' + ID + '.jpg';
 const variant = (more = {}) => ({ availEshopQty: 2, condition: 'NM', language: 'EN', priceSell: 40, priceSellDiscounted: null, ...more });
 const rytirCard = (name, variants, more = {}) => ({
   name, calculatedName: name, scryfallUri: 'https://scryfall.com/card/m10/146/lightning-bolt?utm_source=api',
-  scryfallId: 'abc', eshopCardId: { internalCardsFoil: 'REGULAR' }, internalCards: variants, ...more,
+  scryfallId: ID, eshopCardId: { internalCardsFoil: 'REGULAR' }, internalCards: variants, ...more,
 });
 
 test('Černý rytíř: keeps in-stock copies of the card, in the common shape', async () => {
@@ -97,11 +101,11 @@ test('Černý rytíř: keeps in-stock copies of the card, in the common shape', 
     rytirCard('Lightning Helix', [variant()]),
   ] } }));
   assert.deepEqual(plain(await cernyrytir.search('Lightning Bolt')), [
-    { shop: 'cernyrytir', name: 'Lightning Bolt', set: 'm10', scryfallId: 'abc', foil: false, condition: 'NM', language: 'EN', priceCzk: 40, available: 2 },
+    { shop: 'cernyrytir', name: 'Lightning Bolt', set: 'm10', scryfallId: ID, image: IMG, foil: false, condition: 'NM', language: 'EN', priceCzk: 40, available: 2 },
     // the discounted price wins
-    { shop: 'cernyrytir', name: 'Lightning Bolt', set: 'm10', scryfallId: 'abc', foil: false, condition: 'LP', language: 'EN', priceCzk: 30, available: 2 },
+    { shop: 'cernyrytir', name: 'Lightning Bolt', set: 'm10', scryfallId: ID, image: IMG, foil: false, condition: 'LP', language: 'EN', priceCzk: 30, available: 2 },
     // etched counts as foil; no Scryfall link -> no set
-    { shop: 'cernyrytir', name: 'Lightning Bolt', set: '', scryfallId: 'abc', foil: true, condition: 'NM', language: 'DE', priceCzk: 40, available: 2 },
+    { shop: 'cernyrytir', name: 'Lightning Bolt', set: '', scryfallId: ID, image: IMG, foil: true, condition: 'NM', language: 'DE', priceCzk: 40, available: 2 },
   ]);
 });
 
@@ -125,4 +129,13 @@ test('Černý rytíř: HTTP 429 is a retryable error, other failures are not', a
 test('Černý rytíř: a response without a list is no offers, not a crash', async () => {
   const { cernyrytir } = adapters(() => ({ json: {} }));
   assert.deepEqual(plain(await cernyrytir.search('Sol Ring')), []);
+});
+
+test('scryfallImage: the front image URL of a printing, nothing for a bad id', () => {
+  const get = load(['src/shops/cernyrytir.js']);
+  const scryfallImage = get('scryfallImage');
+  assert.equal(scryfallImage(ID), IMG);
+  assert.equal(scryfallImage(''), '');
+  assert.equal(scryfallImage(undefined), '');
+  assert.equal(scryfallImage('../../evil'), '');
 });

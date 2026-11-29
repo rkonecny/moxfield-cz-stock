@@ -163,9 +163,10 @@
     th, td { text-align: left; padding: 4px 10px; border-bottom: 1px solid #2c2d33; vertical-align: top; }
     th { position: sticky; top: 0; background: #26272d; font-weight: 600; }
     td.q { width: 2.5em; text-align: right; color: #aaa; }
-    /* A price cell may wrap between the price and the stock (never inside either), so the table fits
-       the panel instead of scrolling sideways. */
-    td.s .nw { white-space: nowrap; }
+    /* Price cells stay on one line; only when the table would scroll sideways (narrow panel) do they wrap
+       between the price and the stock, never inside either (see fitTable). */
+    td.s, td.s .nw { white-space: nowrap; }
+    table.wrap td.s { white-space: normal; }
     tr.owned td { opacity: .45; }
     .settings label.off { opacity: .5; cursor: default; }
     a { color: inherit; text-decoration: none; }
@@ -175,6 +176,14 @@
     .muted { color: #999; }
     footer { padding: 8px 12px; border-top: 1px solid #333; color: #bbb; display: grid; gap: 2px; }
     footer b { color: #eee; font-weight: 600; }
+    /* Hover preview of a shop's printing: over Moxfield's own card image, or beside the panel. */
+    .preview { position: fixed; z-index: 2147483647; pointer-events: none; display: flex; flex-direction: column;
+      gap: 4px; }
+    .preview[hidden] { display: none; }
+    .preview img { display: block; width: 100%; aspect-ratio: 488 / 680; object-fit: cover; border-radius: 4.75% / 3.4%;
+      background: #111; box-shadow: 0 4px 16px rgba(0,0,0,.6); }
+    .preview .cap { align-self: center; max-width: 100%; padding: 2px 8px; border-radius: 4px; background: rgba(20,21,26,.92);
+      color: #eee; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   `;
 
   function el(tag, attrs, ...kids) {
@@ -289,6 +298,7 @@
 
   // Drop the open panel (if any) and give the page its full width back.
   function closeState() {
+    hidePreview();
     if (state) {
       state.cancelled = true; // stops its running check, so it doesn't keep querying the shops
       state.panel.remove();
@@ -431,6 +441,51 @@
   // "2× 30 Kč + 1× 45 Kč"
   const takenLine = (taken) => taken.map(({ o, n }) => `${n}× ${czk(o.priceCzk)}`).join(' + ');
 
+  // ---------- hover preview: a printing in place of Moxfield's card image ----------
+
+  let preview = null; // { box, img, cap } in our shadow root
+
+  // Moxfield's card image on the left of the deck list (text view). Its class names are Moxfield's own,
+  // readable ones; we only read its position and draw over it from our own host, never touching its DOM.
+  function moxfieldPreviewRect() {
+    const w = document.querySelector('.deckview-image-container .deckview-image-wrapper');
+    return w ? w.getBoundingClientRect() : null;
+  }
+
+  function showPreview(image, caption) {
+    if (!root || !state || state.panel.hidden || !image) { hidePreview(); return; }
+    if (!preview || !preview.box.isConnected) {
+      const img = el('img', { alt: '' });
+      const cap = el('div', { class: 'cap' });
+      preview = { box: el('div', { class: 'preview', hidden: true }, img, cap), img, cap };
+      img.addEventListener('error', hidePreview);
+      root.append(preview.box);
+    }
+    const pos = previewPlacement(moxfieldPreviewRect(), state.panel.getBoundingClientRect(),
+      window.innerWidth, window.innerHeight);
+    Object.assign(preview.box.style, { left: pos.left + 'px', top: pos.top + 'px', width: pos.width + 'px' });
+    if (preview.img.getAttribute('src') !== image) preview.img.src = image;
+    preview.cap.textContent = caption;
+    preview.box.hidden = false;
+  }
+
+  // A shop's copy: "Najáda · 30 Kč · NM EN foil · M10"
+  function previewOffer(o, shopLabel) {
+    if (!o) { hidePreview(); return; }
+    showPreview(o.image, `${shopLabel} · ${czk(o.priceCzk)} · ${o.condition} ${o.language}` +
+      `${o.foil ? ' foil' : ''}${o.set ? ' · ' + o.set.toUpperCase() : ''}`);
+  }
+
+  // The printing in the deck: "In deck · J25 #86 · foil"
+  function previewDeckCard(c) {
+    const finish = c.finish && c.finish !== 'nonFoil' ? ' · ' + c.finish.toLowerCase() : '';
+    showPreview(c.image, `In deck${c.set ? ' · ' + c.set.toUpperCase() : ''}${c.cn ? ' #' + c.cn : ''}${finish}`);
+  }
+
+  function hidePreview() {
+    if (preview) preview.box.hidden = true;
+  }
+
   function offerLine(o) {
     return `${czk(o.priceCzk)}  ${o.condition} ${o.language}${o.foil ? ' foil' : ''}  ${(o.set || '').toUpperCase()}  ×${o.available}  ${o.name}`;
   }
@@ -455,6 +510,7 @@
     const deckId = deckIdFromUrl();
     if (state && state.deckId === deckId) {
       state.panel.hidden = !state.panel.hidden; // keep results (and any running check) while hidden
+      hidePreview();
       applyDock();
       return;
     }
@@ -518,6 +574,7 @@
       ...[['any', 'Foil + non-foil'], ['nonfoil', 'Non-foil only'], ['foil', 'Foil only']]
         .map(([v, t]) => el('option', { value: v, selected: prefs.foil === v }, t)));
     const body = el('div', { class: 'body' }, el('p', { class: 'muted', style: 'padding:10px' }, 'Loading deck…'));
+    new ResizeObserver(fitTable).observe(body); // docking, window size
     const footer = el('footer', {});
     const dockBtn = iconButton('pin', '', () => { prefs.docked = !prefs.docked; savePrefs(); applyDock(); });
     const settings = el('div', { class: 'settings', hidden: true },
@@ -536,7 +593,7 @@
     settingsBtn.setAttribute('aria-pressed', 'false');
     const panel = el('div', { class: 'panel' },
       el('header', {}, title, refresh, settingsBtn, dockBtn,
-        iconButton('close', 'Close', () => { panel.hidden = true; applyDock(); })),
+        iconButton('close', 'Close', () => { panel.hidden = true; hidePreview(); applyDock(); })),
       settings, body, footer);
     root.append(panel);
     state = { deckId, panel, body, footer, title, refresh, dockBtn, settingsBtn,
@@ -560,9 +617,19 @@
       state.rows = deck.cards.map((c) => {
         const cells = SHOPS.map(() => el('td', { class: 's muted' }, '…'));
         const qtyCell = el('td', { class: 'q' }, String(c.qty));
-        const tr = el('tr', {}, qtyCell, el('td', {}, c.name), ...cells);
+        const nameCell = el('td', { onmouseenter: () => previewDeckCard(c), onmouseleave: hidePreview }, c.name);
+        const tr = el('tr', {}, qtyCell, nameCell, ...cells);
         tbody.append(tr);
-        return { c, tr, qtyCell, cells, res: {} };
+        const row = { c, tr, qtyCell, cells, res: {} };
+        // Hovering a shop's cell shows that shop's cheapest matching copy (the card name: the deck's printing).
+        cells.forEach((cell, i) => {
+          cell.addEventListener('mouseenter', () => {
+            const ev = row.ev && row.ev[SHOPS[i].id];
+            previewOffer(ev && ev.fit[0], SHOPS[i].label);
+          });
+          cell.addEventListener('mouseleave', hidePreview);
+        });
+        return row;
       });
       await fetchAll(false);
     } catch (e) {
@@ -626,6 +693,20 @@
       setLabel(s.refresh, s.stoppedAt ? CONTINUE_LABEL : REFRESH_LABEL);
       if (!s.cancelled) render();
     }
+  }
+
+  // Let price cells wrap only if the table doesn't fit the panel with them on one line.
+  let fitPending = false;
+  function fitTable() {
+    if (fitPending) return;
+    fitPending = true;
+    requestAnimationFrame(() => {
+      fitPending = false;
+      const table = state && state.body.querySelector('table');
+      if (!table) return;
+      table.classList.remove('wrap');
+      if (state.body.scrollWidth > state.body.clientWidth + 1) table.classList.add('wrap');
+    });
   }
 
   function renderRow(row) {
@@ -700,6 +781,7 @@
       cell.title = buying + ev.fit.slice(0, 8).map(offerLine).join('\n') +
         (ev.fit.length > 8 ? `\n… ${ev.fit.length - 8} more` : '');
     });
+    fitTable();
   }
 
   function renderFooter() {

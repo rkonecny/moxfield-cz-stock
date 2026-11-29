@@ -11,7 +11,9 @@ stock — and for how much — at the Czech shops **[Černý rytíř](https://ce
 - **CZ stock** button in Moxfield's deck bar; nothing is fetched until you click it.
 - Side panel with one column per shop: cheapest matching copy (or, with the "Price for all copies"
   setting, what the copies you need cost together, e.g. "4× = 120 Kč"), number of copies available, ✔ enough / ⚠ not enough / — none, and ⌖ when the deck's exact printing (same set) is in stock.
-- Click a cell to open that shop's search for the card; hover it to see the cheapest copies.
+- Click a cell to open that shop's search for the card; hover it to see the cheapest copies and that
+  shop's printing in place of Moxfield's card image (or beside the panel when that image is off screen).
+  Hover a card name to see the printing in your deck.
 - Totals per shop (cards covered and price), and a **cheapest mix**: each card bought from whichever
   shop has it cheaper (shipping not included).
 - Checks the commander(s), companion, main deck and sideboard (not the maybeboard).

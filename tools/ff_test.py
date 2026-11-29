@@ -264,6 +264,63 @@ def main():
         check(mix is not None and mix >= max(v or 0 for v in base.values()),
               'cheapest mix covers at least as many cards as the better shop (%s vs %s)' % (mix, base))
 
+        # Hover preview: hovering a shop cell shows that shop's printing over Moxfield's card image,
+        # or beside the panel when Moxfield's image is off screen.
+        hover_js = """
+          const r = document.getElementById('mcz-stock-host').shadowRoot;
+          const cell = arguments[2] ? r.querySelectorAll('tbody tr:not([hidden]) td:nth-child(2)')[arguments[0]]
+            : [...r.querySelectorAll('tbody td.s.ok')][arguments[0]];
+          if (!cell) return null;
+          cell.dispatchEvent(new MouseEvent(arguments[1] ? 'mouseenter' : 'mouseleave'));
+          return true;"""
+        preview_js = """
+          const r = document.getElementById('mcz-stock-host').shadowRoot, box = r.querySelector('.preview');
+          const w = document.querySelector('.deckview-image-container .deckview-image-wrapper');
+          const rr = (e) => { const b = e.getBoundingClientRect(); return [b.left, b.top, b.width].map(Math.round); };
+          if (!box) return null;
+          const img = box.querySelector('img');
+          return { shown: !box.hidden, rect: rr(box), slot: w ? rr(w) : null, panel: rr(r.querySelector('.panel')),
+                   src: img.src, loaded: img.complete && img.naturalWidth > 0, cap: box.querySelector('.cap').textContent,
+                   vh: innerHeight };"""
+
+        def hover_preview(i=0, name=False):
+            m.js(hover_js, i, True, name)
+            for _ in range(50):  # the image comes from the network
+                pv = m.js(preview_js)
+                if pv and pv['loaded']:
+                    break
+                time.sleep(0.2)
+            return pv
+
+        pv = hover_preview()
+        print('  preview:', pv)
+        check(pv and pv['shown'] and pv['loaded'] and pv['src'].startswith('https://'),
+              'hovering a shop cell shows that printing\'s image (loaded: %s)' % (pv and pv['src']))
+        check(pv and ' Kč · ' in pv['cap'], 'the preview caption names shop, price and copy (%s)' % (pv and pv['cap']))
+        slot_visible = pv and pv['slot'] and pv['slot'][2] > 0 and 0 <= pv['slot'][1] and pv['slot'][1] + pv['slot'][2] * 1.4 <= pv['vh']
+        if pv and not slot_visible:
+            check(pv['rect'][0] + pv['rect'][2] <= pv['panel'][0],
+                  'Moxfield\'s image is off screen: the preview sits left of the panel (%s, panel %s)' % (pv['rect'], pv['panel']))
+        m.js(hover_js, 0, False)
+        check(not m.js(preview_js)['shown'], 'leaving the cell hides the preview')
+        pv = hover_preview(0, name=True)
+        check(pv and pv['shown'] and pv['loaded'] and pv['src'].startswith('https://assets.moxfield.net/cards/')
+              and pv['cap'].startswith('In deck'),
+              'hovering a card name shows the deck\'s printing (%s, %s)' % (pv and pv['cap'], pv and pv['src']))
+        m.js(hover_js, 0, False, True)
+        m.js("document.querySelector('.deckview-image-container').scrollIntoView({block: 'start'}); window.scrollBy(0, -20);")
+        time.sleep(0.5)
+        pv = hover_preview(1)
+        check(pv and pv['shown'] and pv['slot'] and pv['rect'] == pv['slot'],
+              'with Moxfield\'s card image on screen, the preview covers it exactly (%s vs %s)' % (pv and pv['rect'], pv and pv['slot']))
+        if a.screenshot:
+            png = m.cmd('WebDriver:TakeScreenshot', {'full': False}).get('value')
+            preview_png = a.screenshot.rsplit('.', 1)[0] + '-preview.png'
+            pathlib.Path(preview_png).write_bytes(base64.b64decode(png))
+            print('screenshot:', preview_png)
+        m.js(hover_js, 1, False)
+        m.js('window.scrollTo(0, 0);')
+
         check(not m.js(settings_js)['open'], 'settings are hidden when the panel opens')
         click_text('header button', 'Settings')
         check(m.js(settings_js)['open'], 'the gear button shows the settings')
@@ -460,17 +517,26 @@ def main():
         check(len(st5['rows']) > n_rows and st5['done'] and not [r for r in st5['rows'] if 'error' in r],
               'unticking "Skip basic lands" checks the basics too (+%d rows: %s)' % (len(added), ', '.join(added)))
         multi_names = {r[1] for r in st5['rows'] if r[0].isdigit() and int(r[0]) > 1}
-        overflow_js = """
-          // Measured on a narrow panel (480 px, e.g. a ~960 px window), where long cells would overflow.
+        width_js = """
           const p = document.getElementById('mcz-stock-host').shadowRoot.querySelector('.panel');
-          const b = p.querySelector('.body'), w = p.style.width;
-          p.style.width = '480px';
-          const over = b.scrollWidth - b.clientWidth;
-          p.style.width = w;
-          return over;"""
+          p.style.width = arguments[0];"""
+        measure_js = """
+          const b = document.getElementById('mcz-stock-host').shadowRoot.querySelector('.body');
+          return { over: b.scrollWidth - b.clientWidth, wrap: b.querySelector('table').classList.contains('wrap') };"""
+
+        def overflow():
+            # Measured on a narrow panel (480 px, e.g. a ~960 px window), where long cells would overflow;
+            # the panel re-fits its table on the next frame.
+            m.js(width_js, '480px')
+            time.sleep(0.3)
+            over = m.js(measure_js)['over']
+            m.js(width_js, '')
+            time.sleep(0.3)
+            return over
         check(multi_names and not [c for r in st5['rows'] if r[1] in multi_names for c in r[2:] if '×' in c],
               'by default, cards with several copies show the price of one copy (%s)' % ', '.join(sorted(multi_names)))
-        check(m.js(overflow_js) <= 1, 'the table fits the panel without scrolling sideways')
+        check(overflow() <= 1, 'the table fits a narrow panel without scrolling sideways')
+        check(not m.js(measure_js)['wrap'], 'on a wide panel, price cells stay on one line')
         click_text('label', 'Price for all copies')
         time.sleep(0.3)
         st6 = panel()
@@ -478,7 +544,7 @@ def main():
         print('  several copies:', multi[:3])
         check(multi and all('×' in c or c == '—' for r in multi for c in r[2:]),
               '"Price for all copies" shows what the copies cost together ("N× = …")')
-        over = m.js(overflow_js)
+        over = overflow()
         check(over <= 1, 'with "Price for all copies" the table still fits without scrolling sideways (%spx over)' % over)
         click_text('label', 'Price for all copies')
         click_text('label', 'Skip basic lands')
