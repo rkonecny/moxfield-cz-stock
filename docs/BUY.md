@@ -50,12 +50,18 @@ Adapters must keep these ids on each copy (`productUid` / `articleId`).
 ## Status (branch `feature/buy-cards`)
 
 Built: adapters keep `itemId`; `planCard` / `buyTotals` / `shopItems` / `shopList` in `src/logic.js`;
-`fillCart` + `crBasketSync` in `src/background.js`; `src/cr-basket.js` on cernyrytir.cz; **Buy…** review view and
-result view in `src/content.js`. Price rises and clamped quantities are read from the shops' own cart answers
-(no re-check of the whole deck needed); failures give the copyable list.
+`fillCart` in `src/background.js`; the **Buy** dialog in `src/content.js`. Price rises and clamped quantities are
+read from the shops' own cart answers; failures give the copyable list.
 
-Not verified yet — needs a Firefox run with a real add (the tests stub the shops):
-- Najáda: the `sessionid` cookie on an extension request (cart visible in the user's tab?).
-- Černý rytíř: that the page adopts the basket id (`cr-basket.js` sets it and reloads once).
-- Najáda logged-in customers: their cart follows a token in the page, not the cookie, so items may land in an
-  anonymous cart; use *Copy list* then.
+How the carts are filled (verified in Firefox with `npm run smoke -- --fill`, which adds one card per shop to the
+throwaway profile's carts, reads them back through the shops' own pages and empties them again):
+- **Najáda**: the background script POSTs to the bulk endpoint with the browser's cookies; the cart is the one the
+  user's Najáda tab shows.
+- **Černý rytíř**: the shop keeps its basket id in its page (localStorage + memory), so the copies are added *from
+  a cernyrytir.cz tab* (`src/cr-basket.js`) to whichever basket that page uses: an open tab if there is one,
+  otherwise a background tab the extension opens and closes. The page reloads itself a few times after opening, so
+  the tab keeps getting the job until it reports back (top frame, one tab only: copies are never added twice).
+- Cached offers from before item ids existed are ignored (`CACHE_VERSION`), which was one cause of "nothing added".
+
+Known limits: logged-in customers (their cart follows a token held by the shop's page, so items may go to an
+anonymous cart; use *Copy list*); the Černý rytíř page must load for the fill to run (45 s limit).

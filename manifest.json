@@ -53,6 +53,7 @@
         "https://cernyrytir.cz/*"
       ],
       "js": [
+        "src/shops/cernyrytir.js",
         "src/cr-basket.js"
       ],
       "run_at": "document_start"

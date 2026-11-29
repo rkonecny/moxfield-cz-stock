@@ -1211,7 +1211,7 @@
       }, title: 'Copy this shop\'s part of the plan as text' }, 'Copy list');
       const open = r.res.cartUrl && !failed
         ? el('a', { class: 'linkbtn', href: r.res.cartUrl, target: '_blank', rel: 'noopener' }, 'Open cart')
-        : null;
+        : '';
       return el('div', { class: 'shop' },
         el('h4', {}, r.shop.label + ' — ',
           failed ? el('span', { class: 'err' }, 'could not fill the cart')

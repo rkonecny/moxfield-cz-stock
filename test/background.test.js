@@ -12,11 +12,18 @@ const EXT_ID = 'test@ext';
 function fakeBrowser(initial = {}) {
   const data = { ...initial };
   let listener = null;
+  const tabs = { open: [], created: [], removed: [], sendMessage: async () => { throw new Error('no receiver'); } };
   return {
-    data,
+    data, tabs,
     send: (msg, sender = { id: EXT_ID }) => listener(msg, sender),
     browser: {
       runtime: { id: EXT_ID, onMessage: { addListener: (fn) => { listener = fn; } } },
+      tabs: {
+        query: async () => tabs.open,
+        sendMessage: (id, msg) => tabs.sendMessage(id, msg),
+        create: async (opts) => { tabs.created.push(opts); return { id: 7 }; },
+        remove: async (id) => { tabs.removed.push(id); },
+      },
       storage: { local: {
         get: async (key) => (key == null ? { ...data } : key in data ? { [key]: data[key] } : {}),
         set: async (obj) => { Object.assign(data, obj); },
@@ -90,7 +97,8 @@ test('expired entries are removed at startup, fresh ones and settings are kept',
   const bg = start({
     'cache:najada:old': { offers: [], cachedAt: Date.now() - 2 * HOUR },
     'cache:najada:broken': { offers: [] },
-    'cache:najada:fresh': { offers: [], cachedAt: Date.now() },
+    'cache:najada:fresh': { offers: [], cachedAt: Date.now(), v: 2 },
+    'cache:najada:noversion': { offers: [], cachedAt: Date.now() }, // from before item ids: dropped too
     prefs: { docked: true },
   });
   await tick();
@@ -123,36 +131,57 @@ test('fillCart: rejects other extensions\' items, unknown shops and bad items wi
   assert.equal(bg.calls.length, 0);
 });
 
-test('fillCart: Černý rytíř uses the basket last seen on the shop\'s site, or a new one it asks the page to adopt', async () => {
-  const bg = start({ crBasket: { uid: UID } }, insertOk);
+test('fillCart: Černý rytíř is filled by an open shop tab, which answers with the results', async () => {
+  const bg = start({}, insertOk);
+  bg.tabs.open = [{ id: 3 }, { id: 4 }];
+  const asked = [];
+  bg.tabs.sendMessage = async (id, msg) => {
+    asked.push([id, msg.type]);
+    if (id === 3) throw new Error('no receiver'); // e.g. a tab from before an update: the next one is tried
+    return { results: [{ id: 'p1', qty: 2, added: 2, priceCzk: 10 }] };
+  };
   const res = await bg.send({ type: 'fillCart', shop: 'cernyrytir', items: [{ id: 'p1', qty: 2 }] });
   assert.equal(res.ok, true);
   assert.equal(res.cartUrl, 'https://cernyrytir.cz/basket');
-  assert.equal(JSON.parse(bg.calls[0].init.body).basketUid, UID);
-  assert.equal(bg.data.crPending.uid, UID);
-
-  const fresh = start({}, insertOk);
-  await fresh.send({ type: 'fillCart', shop: 'cernyrytir', items: [{ id: 'p1', qty: 1 }] });
-  const used = JSON.parse(fresh.calls[0].init.body).basketUid;
-  assert.match(used, /^[0-9a-f-]{36}$/);
-  assert.equal(fresh.data.crPending.uid, used);
+  assert.deepEqual(plain(res.results), [{ id: 'p1', qty: 2, added: 2, priceCzk: 10 }]);
+  assert.deepEqual(plain(asked), [[3, 'crRun'], [4, 'crRun']]);
+  assert.equal(bg.tabs.created.length, 0);
+  assert.equal(bg.calls.length, 0); // the background itself sends nothing to the shop
 });
 
-test('crBasketSync: remembers the page\'s basket, hands out a pending one once, ignores stale ones', async () => {
-  const bg = start({ crPending: { uid: UID, at: Date.now() } });
-  const other = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
-  // page has another basket: told to switch
-  assert.deepEqual(plain(await bg.send({ type: 'crBasketSync', uid: other })), { uid: UID });
-  assert.equal(bg.data.crBasket.uid, other);
-  // page now has ours: pending is consumed, nothing to do
-  assert.deepEqual(plain(await bg.send({ type: 'crBasketSync', uid: UID })), { uid: null });
-  assert.equal(bg.data.crPending, undefined);
+test('fillCart: without a shop tab, a background tab takes the job once, reports back and is closed', async () => {
+  const bg = start({}, insertOk);
+  const pending = bg.send({ type: 'fillCart', shop: 'cernyrytir', items: [{ id: 'p1', qty: 1 }] });
+  await tick(); await tick();
+  assert.equal(bg.tabs.created.length, 1);
+  assert.equal(bg.tabs.created[0].active, false);
+  assert.match(bg.tabs.created[0].url, /cernyrytir\.cz/);
+  const from = (tab, frameId = 0) => ({ id: EXT_ID, tab: { id: tab }, frameId });
+  assert.deepEqual(plain(await bg.send({ type: 'crJobGet' }, from(7, 3))), { items: null }); // an iframe never gets it
+  assert.deepEqual(plain(await bg.send({ type: 'crJobGet' }, from(7))), { items: [{ id: 'p1', qty: 1 }] });
+  assert.deepEqual(plain(await bg.send({ type: 'crJobGet' }, from(9))), { items: null }); // another tab gets nothing
+  // the shop's page reloaded itself: the same tab asks again and still gets the job
+  assert.deepEqual(plain(await bg.send({ type: 'crJobGet' }, from(7))), { items: [{ id: 'p1', qty: 1 }] });
+  await bg.send({ type: 'crJobDone', results: [{ id: 'p1', qty: 1, added: 1, priceCzk: 10 }] });
+  const res = await pending;
+  assert.equal(res.ok, true);
+  assert.equal(res.results[0].added, 1);
+  assert.deepEqual(plain(bg.tabs.removed), [7]);
+  assert.equal(bg.data.crJob, undefined);
+});
 
-  const stale = start({ crPending: { uid: UID, at: Date.now() - 11 * 60 * 1000 } });
-  assert.deepEqual(plain(await stale.send({ type: 'crBasketSync', uid: other })), { uid: null });
-  assert.equal(stale.data.crPending, undefined);
-  assert.deepEqual(plain(await stale.send({ type: 'crBasketSync', uid: 'not a uuid' })), { uid: null });
-  assert.equal(stale.data.crBasket.uid, other);
+test('crJobGet: a stale job is not handed out', async () => {
+  const bg = start({ crJob: { items: [{ id: 'p', qty: 1 }], at: Date.now() - 2 * 60 * 1000 } });
+  assert.deepEqual(plain(await bg.send({ type: 'crJobGet' }, { id: EXT_ID, tab: { id: 7 }, frameId: 0 })), { items: null });
+});
+
+test('cached offers from before item ids existed are ignored and fetched again', async () => {
+  const bg = start({ 'cache:najada:sol ring': { offers: [{ shop: 'najada', priceCzk: 1, available: 1 }], cachedAt: Date.now() } });
+  const res = await bg.send({ type: 'search', shop: 'najada', name: 'Sol Ring' });
+  assert.equal(res.fromCache, undefined);
+  assert.equal(bg.calls.length, 1);
+  await tick();
+  assert.equal(bg.data['cache:najada:sol ring'].v, 2);
 });
 
 test('fillCart: Najáda goes through its own adapter', async () => {

@@ -46,6 +46,8 @@ function newProfile(port) {
     'user_pref("datareporting.policy.dataSubmissionEnabled", false);',
     'user_pref("browser.aboutwelcome.enabled", false);',
     'user_pref("app.update.auto", false);',
+    // MCZ_FF_LOG=file: Firefox's console output (also the extension's console.log) goes to that file.
+    ...(process.env.MCZ_FF_LOG ? ['user_pref("devtools.console.stdout.content", true);', 'user_pref("devtools.console.stdout.chrome", true);'] : []),
     '',
   ].join('\n'));
   return profile;
@@ -54,7 +56,8 @@ function newProfile(port) {
 function launch(profile, headless) {
   const args = ['--marionette', '-no-remote', '-profile', profile];
   if (headless) args.push('--headless');
-  const ff = spawn(FIREFOX, args, { stdio: 'ignore' });
+  const log = process.env.MCZ_FF_LOG ? fs.openSync(process.env.MCZ_FF_LOG, 'w') : 'ignore';
+  const ff = spawn(FIREFOX, args, { stdio: ['ignore', log, log] });
   ff.on('error', (e) => { ff.failed = `could not start ${FIREFOX} (${e.message}); set FIREFOX=/path/to/firefox`; });
   return ff;
 }
@@ -288,6 +291,73 @@ async function run(a, m) {
     return {open: !r.querySelector('.settings').hidden, dot: g.classList.contains('changed'),
             label: g.getAttribute('aria-label')};`;
 
+  // --fill: really add one card from each shop to its cart (the throwaway profile has its own anonymous carts),
+  // then look at the carts the way the user would (the shops' own pages), then empty them again.
+  async function fillTest() {
+    const R = `const v = document.getElementById('mcz-stock-host').shadowRoot.querySelector('.modal .buy');`;
+    await clickText('footer button', 'Buy');
+    await sleep(500);
+    const kept = await m.js(R + `
+      const rows = [...v.querySelectorAll('tbody tr')];
+      const pick = (shop) => { const r = rows.find((x) => [...x.querySelectorAll('.copy')].some((c) => c.textContent.includes(shop))); return r && r.children[1].firstChild.textContent; };
+      const names = [pick('Černý rytíř'), pick('Najáda')].filter(Boolean);
+      for (let i = 0; i < 600; i++) {
+        const tr = [...v.querySelectorAll('tbody tr')].find((x) => !names.includes(x.children[1].firstChild.textContent) && !x.querySelector('.step button:first-child').disabled);
+        if (!tr) break;
+        tr.querySelector('.step button:first-child').click();
+      }
+      return { names, footer: v.querySelector('footer').textContent };`);
+    console.log('  kept:', fmt(kept));
+    await clickText('.buy button', 'Add to shop carts');
+    const tFill = now();
+    let text = '';
+    for (let i = 0; i < 200; i++) {
+      await sleep(300);
+      text = await m.js(R + `return v.querySelector('.shop') ? v.querySelector('.body').innerText : '';`);
+      if (text) break;
+    }
+    if (!text) text = 'NO RESULT VIEW; dialog says: ' + await m.js(R + `return v.innerText.slice(0, 400);`);
+    console.log(`  fill took ${(now() - tFill).toFixed(1)}s`);
+    console.log('  result view:\n    ' + text.replace(/\n/g, '\n    '));
+
+    // The user's view: the shops' own pages in the same browser.
+    await m.cmd('WebDriver:Navigate', { url: 'https://najada.games/api/v1/najada2/own-cart-items/' });
+    const na = await m.js(`const t = document.body.innerText;
+      const sub = t.match(/subtotal_czk\\s+([\\d.]+)/);
+      return { subtotal: sub ? parseFloat(sub[1]) : null, text: sub ? '' : t.slice(0, 150) };`);
+    console.log('  Najáda cart as the browser sees it:', fmt(na));
+    check(na && na.subtotal > 0, 'the Najáda cart the extension filled is the browser\'s cart (subtotal ' + (na && na.subtotal) + ' Kč)');
+    await m.cmd('WebDriver:Navigate', { url: 'https://najada.games/' });
+    const emptied = (await m.cmd('WebDriver:ExecuteAsyncScript', { script: `const done = arguments[arguments.length - 1];
+      fetch('https://najada.games/api/v1/najada2/own-cart-items/empty/', { method: 'POST', credentials: 'include' })
+        .then((r) => done(r.status), (e) => done(String(e)));`, args: [] })).value;
+    console.log('  emptied the Najáda test cart:', emptied);
+
+    await m.cmd('WebDriver:Navigate', { url: 'https://cernyrytir.cz/' });
+    let cr = null;
+    for (let i = 0; i < 40; i++) {
+      await sleep(500);
+      cr = await m.js(`return { uid: localStorage.getItem('standard_basket_uuid'),
+        basket: [...document.querySelectorAll('button')].map((b) => b.innerText.trim()).filter((t) => /\\d+\\s*Kč/.test(t)) };`);
+      if (cr && cr.basket.some((t) => !/^0\s*Kč$/.test(t))) break;
+    }
+    if (cr && cr.uid) {
+      const got = (await m.cmd('WebDriver:ExecuteAsyncScript', { script: `const done = arguments[arguments.length - 1];
+        fetch('https://eshop-api.cernyrytir.eu/api/public/basket/get?eshop_lang=CZ&basket_sort=INSERTED_AT&reserve=false', { method: 'POST',
+          headers: { 'content-type': 'application/json' }, body: JSON.stringify({ basketUid: arguments[0], basketType: 'STANDARD' }) })
+          .then(async (r) => done(r.status + ' ' + (await r.text()).slice(0, 300)), (e) => done(String(e)));`, args: [cr.uid] })).value;
+      console.log('  basket the page uses, asked from the API:', got);
+    }
+    console.log('  Černý rytíř page as the browser sees it:', fmt(cr));
+    check(cr && cr.basket.some((t) => !/^0\s*Kč$/.test(t)), 'the Černý rytíř basket the extension filled is the one the shop page shows');
+    if (cr && cr.uid) {
+      await m.cmd('WebDriver:ExecuteAsyncScript', { script: `const done = arguments[arguments.length - 1];
+        fetch('https://eshop-api.cernyrytir.eu/api/public/basket/' + arguments[0] + '/delete', { method: 'DELETE' }).then(() => done(1), () => done(0));`, args: [cr.uid] }).catch(() => {});
+    }
+    console.log('RESULT:', fails.length ? `FAIL (${fails.length})` : 'OK');
+    return fails.length ? 1 : 0;
+  }
+
   await clickMainButton();
   const [st, tFirst] = await waitDone();
   console.log(`first check: ${tFirst.toFixed(1)}s`);
@@ -298,6 +368,7 @@ async function run(a, m) {
   check(st.rows.length && !errors.length, `all lookups succeeded (${st.rows.length} rows, ${errors.length} with errors)`);
   const base = totals(st);
   check(Object.values(base).every((v) => v !== null), 'footer totals for both shops: ' + fmt(base));
+  if (a.fill) return await fillTest();
   const mix = have(st, 'Cheapest mix');
   console.log('  ' + (st.footer.split('\n').find((l) => l.startsWith('Cheapest mix:')) || ''));
   check(mix !== null && mix >= Math.max(...Object.values(base).map((v) => v || 0)),
@@ -701,6 +772,7 @@ async function main() {
       show: { type: 'boolean', default: false }, // show the Firefox window instead of headless
       timeout: { type: 'string', default: '180' },
       rows: { type: 'boolean', default: false }, // print every result row
+      fill: { type: 'boolean', default: false }, // really fill the shops' carts (one card each), check them, empty them again
     },
   });
   const a = { ...values, timeout: Number(values.timeout), deck: positionals[0] || DEFAULT_DECK };
