@@ -573,27 +573,63 @@ async function run(a, m) {
   await clickText('label', 'Skip basic lands');
   check((await panel()).rows.length === nRows, 'ticking it again hides them');
 
-  // Buy view: review only. Nothing is added to any cart (that would change the shops' state).
+  // Buy dialog: review only. Nothing is added to any cart (that would change the shops' state).
   const buyState = () => m.js(`const r = document.getElementById('mcz-stock-host').shadowRoot;
-    const v = r.querySelector('.buy');
+    const v = r.querySelector('.modal .buy');
     if (!v) return null;
     const body = v.querySelector('.body');
+    const box = v.getBoundingClientRect();
     return { rows: [...v.querySelectorAll('tbody tr')].map((tr) => [...tr.children].map((c) => c.textContent.trim())),
       footer: v.querySelector('footer').textContent, modes: [...v.querySelectorAll('.seg button')].map((b) => b.textContent),
       on: [...v.querySelectorAll('.seg button.on')].map((b) => b.textContent),
-      listHidden: getComputedStyle(r.querySelector('.panel > .body')).display === 'none',
-      scrollOver: body.scrollWidth - body.clientWidth };`);
+      w: Math.round(box.width), h: Math.round(box.height), vw: innerWidth, vh: innerHeight,
+      scrollOver: body.scrollWidth - body.clientWidth, hasPv: !!v.querySelector('.pv') };`);
+  const btn = await m.js(`const b = document.getElementById('mcz-stock-host').shadowRoot.querySelector('footer .buyBtn');
+    if (!b) return null; const r = b.getBoundingClientRect(), p = b.closest('.panel').getBoundingClientRect(), cs = getComputedStyle(b);
+    return { text: b.textContent, bg: cs.backgroundColor, right: Math.round(p.right - r.right) };`);
+  console.log('  buy button:', fmt(btn));
+  check(btn && btn.text === 'Buy' && btn.bg === 'rgb(46, 125, 74)' && btn.right < 24, 'the Buy button is green, labelled "Buy", at the right of the footer');
   await clickText('footer button', 'Buy');
   await sleep(300);
   let buy = await buyState();
-  console.log('  buy:', fmt({ modes: buy && buy.modes, rows: buy && buy.rows.length, footer: buy && buy.footer.slice(0, 160) }));
-  check(buy && buy.listHidden && buy.rows.length > 10, 'Buy… opens the review view in place of the list, one row per card');
+  console.log('  buy:', fmt({ modes: buy && buy.modes, rows: buy && buy.rows.length, size: buy && [buy.w, buy.h], footer: buy && buy.footer.slice(0, 160) }));
+  check(buy && buy.rows.length > 10 && buy.w > 600 && buy.h > buy.vh * 0.6, 'Buy opens a large dialog, one row per card');
+  check(buy && buy.hasPv, 'the dialog has a preview pane');
   check(buy && fmt(buy.on) === fmt(['Cheapest mix']), 'the review starts on the cheapest mix');
-  check(buy && /Total: \d+ copies/.test(buy.footer) && buy.scrollOver <= 1, 'the review shows totals and fits the panel');
+  check(buy && /Total: \d+ copies/.test(buy.footer) && buy.scrollOver <= 1, 'the review shows totals and fits the dialog');
+  // Copies stepper: + and − change a card's amount and the total.
+  const buyTotal = () => m.js(`const v = document.getElementById('mcz-stock-host').shadowRoot.querySelector('.modal .buy');
+    return parseInt(v.querySelector('footer').textContent.match(/Total: (\\d+) copies/)[1], 10);`);
+  const t0 = await buyTotal();
+  const stepped = await m.js(`const v = document.getElementById('mcz-stock-host').shadowRoot.querySelector('.modal .buy');
+    const tr = [...v.querySelectorAll('tbody tr')].find((r) => !r.classList.contains('miss') && !r.querySelector('.step button:last-child').disabled);
+    if (!tr) return null; const name = tr.children[1].firstChild.textContent;
+    tr.querySelector('.step button:last-child').click(); return name;`);
+  await sleep(200);
+  const t1 = await buyTotal();
+  check(stepped && t1 === t0 + 1, `+ raises a card's amount by one (${stepped}: ${t0} -> ${t1} copies)`);
+  await m.js(`const v = document.getElementById('mcz-stock-host').shadowRoot.querySelector('.modal .buy');
+    const tr = [...v.querySelectorAll('tbody tr')].find((r) => r.children[1].firstChild.textContent === arguments[0]);
+    tr.querySelector('.step button:first-child').click();`, stepped);
+  await sleep(200);
+  const t2 = await buyTotal();
+  await m.js(`const v = document.getElementById('mcz-stock-host').shadowRoot.querySelector('.modal .buy');
+    const tr = [...v.querySelectorAll('tbody tr')].find((r) => r.children[1].firstChild.textContent === arguments[0]);
+    tr.querySelector('.step button:first-child').click();`, stepped);
+  await sleep(200);
+  const t3 = await buyTotal();
+  check(t2 === t0 && t3 === t0 - 1, `− lowers it again (${t1} -> ${t2} -> ${t3} copies)`);
+  // Hovering a copy line shows that printing in the pane.
+  const hov = await m.js(`const v = document.getElementById('mcz-stock-host').shadowRoot.querySelector('.modal .buy');
+    const c = v.querySelector('.copy'); if (!c) return null;
+    c.dispatchEvent(new MouseEvent('mouseenter')); const img = v.querySelector('.pv img');
+    return { cap: v.querySelector('.pv .cap').textContent, shown: !img.hidden, src: img.getAttribute('src') };`);
+  console.log('  hover copy:', fmt(hov));
+  check(hov && hov.shown && /Kč/.test(hov.cap) && /^https:/.test(hov.src || ''), 'hovering a copy shows its exact version in the pane');
   await clickText('.buy .seg button', 'All Černý rytíř');
   await sleep(200);
   const crOnly = await buyState();
-  check(crOnly && crOnly.rows.every((r) => !/Najáda/.test(r[1]) || !r[1].includes('· Najáda')), 'All from Černý rytíř takes no copy from Najáda');
+  check(crOnly && crOnly.rows.every((r) => !r[1].includes('· Najáda')), 'All from Černý rytíř takes no copy from Najáda');
   await clickText('.buy .seg button', 'Cheapest mix');
   if (a.screenshot) {
     await m.js(`for (const e of document.querySelectorAll('body *')) {
@@ -601,9 +637,9 @@ async function run(a, m) {
                       getComputedStyle(e).position === 'fixed') e.style.display = 'none'; }`);
   }
   await screenshot('-buy.png');
-  await clickText('.buy footer button', 'Back');
+  await clickText('.buy footer button', 'Close');
   await sleep(200);
-  check(!(await buyState()) && (await panel()).rows.length === nRows, 'Back to list returns to the list');
+  check(!(await buyState()) && (await panel()).rows.length === nRows, 'Close returns to the list');
 
   await screenshot('');
   console.log('RESULT:', fails.length ? `FAIL (${fails.length})` : 'OK');

@@ -176,31 +176,56 @@
     .muted { color: #999; }
     footer { padding: 8px 12px; border-top: 1px solid #333; color: #bbb; display: grid; gap: 2px; }
     footer b { color: #eee; font-weight: 600; }
-    /* Buy view: replaces the list while open. */
-    .panel.buying > .settings, .panel.buying > .body, .panel.buying > footer { display: none; }
-    .buy { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
-    .buy .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 8px 12px;
+    /* Buy button in the panel footer: green, on the right. */
+    .buyrow { display: flex; justify-content: flex-end; margin-top: 2px; }
+    button.buyBtn { background: #2e7d4a; color: #fff; font-weight: 600; padding: 5px 22px; }
+    button.buyBtn:hover { background: #38985a; }
+    /* Buy dialog: a large window over the page. */
+    .modal { position: fixed; inset: 0; z-index: 2147483647; background: rgba(0,0,0,.6); display: flex;
+      align-items: center; justify-content: center; padding: 3vh 3vw; }
+    .dlg { width: min(1200px, 100%); height: min(900px, 100%); display: flex; flex-direction: column;
+      background: #1e1f24; color: #e8e8ea; border: 1px solid #3a3b42; border-radius: 10px; overflow: hidden;
+      box-shadow: 0 12px 48px rgba(0,0,0,.7); }
+    .dlg header b { font-size: 15px; }
+    .dlg .main { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
+    .dlg .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 10px 14px;
       border-bottom: 1px solid #333; background: #232429; color: #ccc; }
-    .buy .seg { display: inline-flex; gap: 1px; }
-    .buy .seg button { border-radius: 0; } .buy .seg button:first-child { border-radius: 4px 0 0 4px; }
-    .buy .seg button:last-child { border-radius: 0 4px 4px 0; }
-    .buy button.on { background: #4a5bd1; color: #fff; }
-    .buy button.go { background: #2e7d4a; color: #fff; font-weight: 600; padding: 6px 14px; }
-    .buy button.go:hover { background: #38985a; } .buy button.go:disabled { background: #333; }
-    .buy button.mini { padding: 0 6px; font-size: 12px; }
-    .buy td.r { text-align: right; white-space: nowrap; }
-    .buy tr.miss td { opacity: .6; }
-    .buy .pick { font-size: 12px; color: #bbb; }
-    .buy .note { font-size: 12px; margin-top: 2px; }
-    .buy .over select { outline: 1px solid #f0b24a; }
-    .buy footer { display: grid; }
-    .buy .acts { display: flex; gap: 8px; align-items: center; margin-top: 4px; flex-wrap: wrap; }
-    .buy .acts .sp { flex: 1 1 auto; }
-    .buy .shop { padding: 8px 12px; border-bottom: 1px solid #2c2d33; }
-    .buy .shop h4 { margin: 0 0 4px; font-size: 13px; }
-    .buy .shop ul { margin: 4px 0; padding-left: 18px; }
-    .buy a.linkbtn { background: #333; padding: 4px 9px; border-radius: 4px; display: inline-block; }
-    .buy a.linkbtn:hover { background: #444; text-decoration: none; }
+    .dlg .seg { display: inline-flex; gap: 1px; }
+    .dlg .seg button { border-radius: 0; padding: 5px 12px; } .dlg .seg button:first-child { border-radius: 4px 0 0 4px; }
+    .dlg .seg button:last-child { border-radius: 0 4px 4px 0; }
+    .dlg button.on { background: #4a5bd1; color: #fff; }
+    .dlg button.go { background: #2e7d4a; color: #fff; font-weight: 600; padding: 7px 18px; font-size: 14px; }
+    .dlg button.go:hover { background: #38985a; } .dlg button.go:disabled { background: #333; }
+    .dlg button.mini { padding: 0 6px; font-size: 12px; }
+    .dlg .split { display: flex; flex: 1 1 auto; min-height: 0; }
+    .dlg .split .body { flex: 1 1 auto; }
+    .dlg table { min-width: 0; }
+    .dlg td.r { text-align: right; white-space: nowrap; font-weight: 600; }
+    .dlg td.q { width: auto; white-space: nowrap; text-align: left; color: inherit; }
+    .dlg tr.miss td { opacity: .6; }
+    .dlg .step { display: inline-flex; align-items: center; gap: 2px; }
+    .dlg .step button { width: 22px; height: 22px; padding: 0; line-height: 1; }
+    .dlg .step output { min-width: 2em; text-align: center; font-weight: 600; }
+    .dlg .step.edited output { color: #f0b24a; }
+    .dlg .copy { font-size: 12px; color: #bbb; padding: 1px 4px; margin: 1px -4px; border-radius: 3px; cursor: default; }
+    .dlg .copy:hover { background: #2f3140; color: #fff; }
+    .dlg .note { font-size: 12px; margin-top: 2px; }
+    .dlg .over select { outline: 1px solid #f0b24a; }
+    .dlg .pv { flex: 0 0 280px; padding: 12px; border-left: 1px solid #333; background: #1a1b20; display: flex;
+      flex-direction: column; gap: 8px; align-items: stretch; }
+    .dlg .pv img { width: 100%; aspect-ratio: 488 / 680; object-fit: cover; border-radius: 4.75% / 3.4%; background: #111;
+      box-shadow: 0 4px 16px rgba(0,0,0,.6); }
+    .dlg .pv img[hidden] { display: none; }
+    .dlg .pv .cap { text-align: center; font-size: 12px; color: #ddd; }
+    @media (max-width: 760px) { .dlg .pv { display: none; } }
+    .dlg .main > footer { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; padding: 10px 14px; }
+    .dlg .main > footer .sp { flex: 1 1 auto; }
+    .dlg .shop { padding: 10px 14px; border-bottom: 1px solid #2c2d33; }
+    .dlg .shop h4 { margin: 0 0 4px; font-size: 14px; }
+    .dlg .shop ul { margin: 4px 0; padding-left: 18px; }
+    .dlg .acts { display: flex; gap: 8px; align-items: center; margin-top: 6px; flex-wrap: wrap; }
+    .dlg a.linkbtn { background: #333; padding: 4px 9px; border-radius: 4px; display: inline-block; }
+    .dlg a.linkbtn:hover { background: #444; text-decoration: none; }
     /* Hover preview of a shop's printing: over Moxfield's own card image, or beside the panel. */
     .preview { position: fixed; z-index: 2147483647; pointer-events: none; display: flex; flex-direction: column;
       gap: 4px; }
@@ -325,6 +350,7 @@
   function closeState() {
     hidePreview();
     if (state) {
+      dropBuy();
       state.cancelled = true; // stops its running check, so it doesn't keep querying the shops
       state.panel.remove();
     }
@@ -865,10 +891,10 @@
         `Stopped: ${checked} of ${pairs} lookups done — totals cover only what was checked (? = not checked). Click ↻ to continue.`));
     }
     if (s.checked && !s.stoppedAt && mixHave > 0) {
-      lines.push(el('div', {}, el('button', {
+      lines.push(el('div', { class: 'buyrow' }, el('button', {
         class: 'buyBtn', title: 'Review what to buy where, then put it into the shops\' carts',
         onclick: openBuy,
-      }, 'Buy…')));
+      }, 'Buy')));
     }
     s.footer.replaceChildren(...lines);
   }
@@ -895,55 +921,88 @@
     if (unchecked.length && !state.running && state.checked) fetchAll(false, unchecked);
   }
 
-  // ---------- buying: review the plan, then fill the shops' carts (you check out in the shops) ----------
+  // ---------- buying: review the plan in a large dialog, then fill the shops' carts ----------
 
   const SHOP_LABEL = Object.fromEntries(SHOPS.map((sh) => [sh.id, sh.label]));
   const MODES = [['mix', 'Cheapest mix'], ...SHOPS.map((sh) => [sh.id, 'All ' + sh.label])];
 
   function openBuy() {
     const s = state;
-    if (!s || s.buy || !s.checked || s.running) return;
+    if (!s || s.buy || !s.checked || s.running || !root) return;
     hidePreview();
-    s.buy = { mode: 'mix', copyMode: 'exact', choice: new Map(), copy: new Map(), phase: 'review', results: null };
-    s.buyView = el('div', { class: 'buy' });
-    s.panel.classList.add('buying');
-    s.panel.append(s.buyView);
+    const pv = { img: el('img', { alt: '', hidden: true }), cap: el('div', { class: 'cap muted' }, 'Hover a card or a copy to see it') };
+    pv.img.addEventListener('error', () => { pv.img.hidden = true; });
+    pv.box = el('aside', { class: 'pv' }, pv.img, pv.cap);
+    const title = el('b', {}, 'Buy · ' + (s.deck ? s.deck.name : ''));
+    const main = el('div', { class: 'main' });
+    const dlg = el('div', { class: 'dlg buy', role: 'dialog', 'aria-modal': 'true' },
+      el('header', {}, title, iconButton('close', 'Close (Esc)', closeBuy)), main);
+    const modal = el('div', { class: 'modal' }, dlg);
+    const onKey = (e) => { if (e.key === 'Escape' && s.buy) { e.stopPropagation(); closeBuy(); } };
+    document.addEventListener('keydown', onKey, true);
+    s.buy = { mode: 'mix', copyMode: 'exact', choice: new Map(), copy: new Map(), qty: new Map(),
+      phase: 'review', results: null, main, modal, pv, onKey };
+    root.append(modal);
     renderBuy();
   }
 
-  function closeBuy() {
+  // Remove the dialog (also when the panel itself goes away).
+  function dropBuy() {
     const s = state;
     if (!s || !s.buy) return;
-    hidePreview();
-    s.buyView.remove();
-    s.buy = s.buyView = null;
-    s.panel.classList.remove('buying');
+    document.removeEventListener('keydown', s.buy.onKey, true);
+    s.buy.modal.remove();
+    s.buy = null;
+  }
+
+  function closeBuy() {
+    if (!state || !state.buy) return;
+    dropBuy();
     render();
   }
 
-  // One plan per card still to buy, with the current shortcuts and per-card overrides.
+  // The card or copy under the mouse, large, in the dialog's side pane.
+  function pvShow(image, caption) {
+    const pv = state && state.buy && state.buy.pv;
+    if (!pv) return;
+    pv.cap.textContent = caption;
+    pv.cap.classList.remove('muted');
+    if (!image) { pv.img.hidden = true; return; }
+    if (pv.img.getAttribute('src') !== image) pv.img.src = image;
+    pv.img.hidden = false;
+  }
+
+  function pvOffer(o) {
+    pvShow(o.image, `${SHOP_LABEL[o.shop]} · ${czk(o.priceCzk)} · ${o.condition} ${o.language}` +
+      `${o.foil ? ' foil' : ''}${o.set ? ' · ' + o.set.toUpperCase() : ''}`);
+  }
+
+  function pvDeck(c) {
+    const finish = c.finish && c.finish !== 'nonFoil' ? ' · ' + c.finish.toLowerCase() : '';
+    pvShow(c.image, `In your deck${c.set ? ' · ' + c.set.toUpperCase() : ''}${c.cn ? ' #' + c.cn : ''}${finish}`);
+  }
+
+  // One plan per card still to buy, with the current shortcuts and per-card overrides (shop, copy rule, amount).
   function buyPlans() {
     const b = state.buy;
     return state.rows.filter(active).map((row) => {
-      const name = row.c.name, want = need(row.c);
+      const name = row.c.name;
+      const want = b.qty.has(name) ? b.qty.get(name) : need(row.c);
       const choice = b.choice.get(name) || b.mode, copy = b.copy.get(name) || b.copyMode;
       return { row, name, want, plan: planCard(row.ev || {}, want, row.c.set, choice, copy) };
     });
   }
 
-  const pickText = (taken) => taken.map(({ o, n }) =>
-    `${n}× ${czk(o.priceCzk)} ${o.condition}${o.foil ? ' foil' : ''} ${(o.set || '').toUpperCase()} · ${SHOP_LABEL[o.shop]}`).join(', ');
-
   function renderBuy() {
-    const s = state, b = s && s.buy;
+    const b = state && state.buy;
     if (!b) return;
-    const keep = s.buyView.querySelector('.body') ? s.buyView.querySelector('.body').scrollTop : 0;
-    if (b.phase === 'review') renderBuyReview(keep);
+    if (b.phase === 'review') renderBuyReview();
     else renderBuyResult();
   }
 
-  function renderBuyReview(keep) {
+  function renderBuyReview() {
     const s = state, b = s.buy;
+    const keep = b.main.querySelector('.body') ? b.main.querySelector('.body').scrollTop : 0;
     const plans = buyPlans();
     const totals = buyTotals(plans.map((p) => p.plan), SHOPS.map((sh) => sh.id));
     const setMode = (m) => { b.mode = m; b.choice.clear(); renderBuy(); };
@@ -957,8 +1016,14 @@
       el('label', { title: 'Which copy to take when a card is available in several printings' }, 'Copy: ',
         el('select', { onchange: (e) => { b.copyMode = e.target.value; b.copy.clear(); renderBuy(); } },
           el('option', { value: 'exact', selected: b.copyMode === 'exact' }, 'Deck\'s printing first'),
-          el('option', { value: 'cheapest', selected: b.copyMode === 'cheapest' }, 'Always the cheapest'))));
+          el('option', { value: 'cheapest', selected: b.copyMode === 'cheapest' }, 'Always the cheapest'))),
+      b.qty.size ? el('button', { onclick: () => { b.qty.clear(); renderBuy(); }, title: 'Back to the amounts the deck needs' },
+        'Reset amounts') : '');
 
+    const setQty = (row, n) => {
+      if (n === need(row.c)) b.qty.delete(row.c.name); else b.qty.set(row.c.name, n);
+      renderBuy();
+    };
     const tbody = el('tbody');
     for (const { row, name, want, plan } of plans) {
       const over = (b.choice.get(name) || b.mode) !== b.mode;
@@ -966,6 +1031,11 @@
         if (e.target.value === b.mode) b.choice.delete(name); else b.choice.set(name, e.target.value);
         renderBuy();
       } }, ...MODES.map(([m, t]) => el('option', { value: m, selected: plan.choice === m }, m === 'mix' ? 'Cheapest' : t.replace('All ', ''))));
+      const stepper = el('span', { class: 'step' + (want !== need(row.c) ? ' edited' : ''),
+        title: want !== need(row.c) ? `Deck needs ${need(row.c)}` : 'Copies to buy' },
+      el('button', { disabled: want <= 0, 'aria-label': 'One copy less', onclick: () => setQty(row, want - 1) }, '−'),
+      el('output', {}, String(want)),
+      el('button', { disabled: want >= plan.available, 'aria-label': 'One copy more', onclick: () => setQty(row, want + 1) }, '+'));
       const notes = [];
       if (plan.missing > 0) {
         const where = SHOPS.filter((sh) => plan.choice !== sh.id && row.ev && row.ev[sh.id] && row.ev[sh.id].have > plan.have)
@@ -980,28 +1050,30 @@
         notes.push(el('div', { class: 'note muted' }, `Cheapest copy (deck's printing: +${czk(plan.exactCost - plan.cheapestCost)}) `,
           el('button', { class: 'mini', onclick: () => { b.copy.set(name, 'exact'); renderBuy(); } }, 'Use deck\'s')));
       }
-      const tr = el('tr', { class: plan.have ? '' : 'miss' },
-        el('td', { class: 'q' }, String(want)),
-        el('td', { onmouseenter: () => previewDeckCard(row.c), onmouseleave: hidePreview }, name,
-          el('div', { class: 'pick' }, plan.have ? pickText(plan.taken) : ''), ...notes),
+      // One line per copy taken; hovering it shows that very printing.
+      const copies = plan.taken.map(({ o, n }) => el('div', {
+        class: 'copy', onmouseenter: () => pvOffer(o),
+        title: 'Hover to see this copy',
+      }, `${n}× ${czk(o.priceCzk)} · ${o.condition}${o.foil ? ' foil' : ''} · ${(o.set || '?').toUpperCase()} · ${SHOP_LABEL[o.shop]}`));
+      tbody.append(el('tr', { class: plan.have ? '' : 'miss' },
+        el('td', { class: 'q' }, stepper),
+        el('td', { onmouseenter: () => pvDeck(row.c) }, name, ...copies, ...notes),
         el('td', { class: over ? 'over' : '' }, select),
-        el('td', { class: 'r' }, plan.have ? czk(plan.cost) : '—'));
-      tbody.append(tr);
+        el('td', { class: 'r' }, plan.have ? czk(plan.cost) : '—')));
     }
     const body = el('div', { class: 'body' }, el('table', {},
-      el('thead', {}, el('tr', {}, el('th', {}, '#'), el('th', {}, 'Card'), el('th', {}, 'Shop'), el('th', {}, 'Price'))), tbody));
+      el('thead', {}, el('tr', {}, el('th', {}, 'Copies'), el('th', {}, 'Card'), el('th', {}, 'Shop'), el('th', {}, 'Price'))), tbody));
 
-    const perShop = SHOPS.map((sh) => `${sh.label} ${totals.byShop[sh.id].copies} × · ${czk(totals.byShop[sh.id].cost)}`).join('  |  ');
+    const perShop = SHOPS.map((sh) => `${sh.label}: ${totals.byShop[sh.id].copies} copies · ${czk(totals.byShop[sh.id].cost)}`);
     const go = el('button', { class: 'go', disabled: totals.copies === 0, onclick: () => fillCarts(plans),
       title: 'Adds these copies to the shops\' carts. You check out in the shops.' }, 'Add to shop carts');
     const footer = el('footer', {},
-      el('div', {}, perShop),
-      el('div', { class: 'acts' },
-        el('span', {}, el('b', {}, 'Total: '), `${totals.copies} copies · ${czk(totals.cost)}`,
-          el('span', { class: 'muted' }, ' + shipping'),
-          totals.missing > 0 ? el('span', { class: 'some' }, ` · ⚠ ${totals.missing} not covered`) : ''),
-        el('span', { class: 'sp' }), el('button', { onclick: closeBuy }, 'Back'), go));
-    s.buyView.replaceChildren(bar, body, footer);
+      ...perShop.map((t) => el('span', {}, t)),
+      el('span', {}, el('b', {}, 'Total: '), `${totals.copies} copies · ${czk(totals.cost)}`,
+        el('span', { class: 'muted' }, ' + shipping'),
+        totals.missing > 0 ? el('span', { class: 'some' }, ` · ⚠ ${totals.missing} not covered`) : ''),
+      el('span', { class: 'sp' }), el('button', { onclick: closeBuy }, 'Close'), go);
+    b.main.replaceChildren(bar, el('div', { class: 'split' }, body, b.pv.box), footer);
     body.scrollTop = keep;
   }
 
@@ -1009,7 +1081,7 @@
   async function fillCarts(plans) {
     const s = state, b = s.buy;
     b.phase = 'filling';
-    s.buyView.replaceChildren(el('p', { class: 'muted', style: 'padding:10px' }, 'Adding to the shops\' carts…'));
+    b.main.replaceChildren(el('p', { class: 'muted', style: 'padding:14px' }, 'Adding to the shops\' carts…'));
     const named = plans.map((p) => ({ name: p.name, plan: p.plan }));
     b.results = [];
     for (const shop of SHOPS) {
@@ -1033,7 +1105,7 @@
     renderBuy();
   }
 
-  // One shop's outcome -> { added, problems: [text], failed } using what the shop answered per item.
+  // One shop's outcome -> { added, problems: [text] } using what the shop answered per item.
   function judge(r) {
     const byId = new Map((r.res.results || []).map((x) => [x.id, x]));
     let added = 0;
@@ -1051,7 +1123,7 @@
   }
 
   function renderBuyResult() {
-    const s = state, b = s.buy;
+    const b = state.buy;
     const blocks = b.results.map((r) => {
       const { added, problems } = judge(r);
       const total = r.items.reduce((n, i) => n + i.qty, 0);
@@ -1067,16 +1139,16 @@
         el('h4', {}, r.shop.label + ' — ',
           failed ? el('span', { class: 'err' }, 'could not fill the cart')
             : el('span', { class: problems.length ? 'some' : 'ok' }, `${added} of ${total} copies in the cart`)),
-        failed ? el('div', { class: 'err' }, r.res.error + '. Use the list below to add them yourself.') : '',
+        failed ? el('div', { class: 'err' }, r.res.error + '. Use the list to add them yourself.') : '',
         problems.length ? el('ul', {}, ...problems.map((t) => el('li', { class: 'some' }, t))) : '',
         el('div', { class: 'acts' }, open, copy));
     });
-    if (!blocks.length) blocks.push(el('p', { class: 'muted', style: 'padding:10px' }, 'Nothing to add.'));
-    s.buyView.replaceChildren(
+    if (!blocks.length) blocks.push(el('p', { class: 'muted', style: 'padding:14px' }, 'Nothing to add.'));
+    b.main.replaceChildren(
       el('div', { class: 'body' }, ...blocks,
-        el('p', { class: 'muted', style: 'padding:8px 12px' },
+        el('p', { class: 'muted', style: 'padding:10px 14px' },
           'Nothing is bought yet: check the carts and pay in the shops. If a cart looks empty, reload the shop page.')),
-      el('footer', {}, el('div', { class: 'acts' }, el('button', { onclick: closeBuy }, 'Back'))));
+      el('footer', {}, el('span', { class: 'sp' }), el('button', { onclick: closeBuy }, 'Close')));
   }
 
   loadPrefs().then(sync);

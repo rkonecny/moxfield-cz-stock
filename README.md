@@ -16,11 +16,12 @@ stock — and for how much — at the Czech shops **[Černý rytíř](https://ce
   Hover a card name to see the printing in your deck.
 - Totals per shop (cards covered and price), and a **cheapest mix**: each card bought from whichever
   shop has it cheaper (shipping not included).
-- **Buy…** (in the panel footer): review what to buy where — *cheapest mix* (default), *all from one shop*, or
-  a shop per card — taking the deck's printing first (it tells you when a cheaper copy exists and by how much).
-  **Add to shop carts** then puts the copies into the shops' carts and reports per card what was added, reduced
-  (the shop has fewer now) or got more expensive; each shop has *Open cart* and *Copy list*. The extension never
-  pays: you check out in the shops. Needs no login at either shop.
+- **Buy** (green button, bottom right of the panel) opens a large dialog to plan the purchase: *cheapest mix*
+  (default), *all from one shop*, or a shop per card; **+ / −** per card to buy more or fewer copies than the
+  deck needs; the deck's printing is taken first, and a note says when a cheaper copy exists and by how much.
+  Hover a card or a copy to see that exact printing in the dialog. **Add to shop carts** puts the copies into
+  the shops' carts and reports per card what was added, reduced (the shop has fewer now) or got more expensive;
+  each shop has *Open cart* and *Copy list*. The extension never pays: you check out in the shops.
 - Checks the commander(s), companion, main deck and sideboard (not the maybeboard).
 - Filters, remembered between visits: condition (Near Mint only or worse conditions too), foil / non-foil,
   languages, skip basic lands.

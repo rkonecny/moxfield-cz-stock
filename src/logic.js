@@ -127,6 +127,7 @@ function previewPlacement(slot, panel, vw, vh) {
 // choice = 'mix' (cheapest copies at any shop) or one shop id; copy = 'exact' (the deck's printing first, if in
 // stock) or 'cheapest'. -> { choice, copy, have, cost, taken: [{ o, n }], missing, hasExact, cheapestCost, exactCost }
 // cheapestCost / exactCost: what the pick would cost with each copy rule, so the UI can say what the other saves.
+// available: copies the chosen shop(s) have in all, the most `want` can be raised to.
 function planCard(evs, want, set, choice, copy) {
   const ids = choice === 'mix' ? Object.keys(evs) : [choice];
   const pool = ids.flatMap((id) => (evs[id] ? evs[id].fit : [])).sort(byPrice);
@@ -138,7 +139,7 @@ function planCard(evs, want, set, choice, copy) {
   const picked = copy === 'cheapest' ? cheapest : exact;
   return {
     choice, copy, have: picked.have, cost: picked.cost, taken: picked.taken, missing: want - picked.have,
-    hasExact, cheapestCost: cheapest.cost, exactCost: exact.cost,
+    hasExact, cheapestCost: cheapest.cost, exactCost: exact.cost, available: pool.reduce((n, o) => n + o.available, 0),
   };
 }
 

@@ -207,6 +207,10 @@ test('planCard: mix takes the cheapest copies at either shop', () => {
   assert.equal(p.cost, 50);
   assert.deepEqual(plain(p.taken.map(({ o, n }) => [o.shop, o.priceCzk, n])), [['b', 20, 1], ['a', 30, 1]]);
   assert.equal(p.missing, 0);
+  assert.equal(p.available, 7); // 1 + 1 + 5: how far the amount can be raised
+  assert.equal(planCard(evs, 0, 'c21', 'mix', 'exact').have, 0); // 0 copies: nothing taken, nothing missing
+  assert.equal(planCard(evs, 0, 'c21', 'mix', 'exact').missing, 0);
+  assert.equal(planCard(evs, 4, 'c21', 'a', 'exact').available, 1);
 });
 
 test('planCard: one shop only; what it lacks is missing', () => {
