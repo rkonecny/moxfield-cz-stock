@@ -7,6 +7,7 @@
     "test": "node --test test/",
     "lint": "web-ext lint",
     "check": "npm test && npm run lint",
+    "smoke": "node tools/smoke.js",
     "start": "web-ext run --start-url https://moxfield.com/decks/YAC51MrA7kW1cXPsVAjTKw",
     "build": "web-ext build --overwrite-dest"
   },

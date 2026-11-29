@@ -1,0 +1,615 @@
+#!/usr/bin/env node
+/* Smoke test: headless Firefox + this extension (temporary add-on) on a public Moxfield deck, live shop data.
+ *
+ * Talks to Firefox over its built-in Marionette protocol with Node's own `net` module, so it needs no
+ * Selenium, geckodriver or npm packages. Uses a throwaway Firefox profile, never your own.
+ *   node tools/smoke.js [deck_url] [--screenshot out.png] [--show] [--rows] [--timeout 180]
+ *   (or: npm run smoke -- [options])
+ */
+'use strict';
+
+const { spawn, spawnSync } = require('node:child_process');
+const fs = require('node:fs');
+const net = require('node:net');
+const os = require('node:os');
+const path = require('node:path');
+const { parseArgs } = require('node:util');
+
+const FIREFOX = process.env.FIREFOX || '/Applications/Firefox.app/Contents/MacOS/firefox';
+const ROOT = path.resolve(__dirname, '..');
+const DEFAULT_DECK = 'https://moxfield.com/decks/YAC51MrA7kW1cXPsVAjTKw';
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const fmt = (x) => JSON.stringify(x);
+const now = () => Date.now() / 1000;
+
+// ---------- Firefox ----------
+
+// A port nobody listens on right now, so a leftover Firefox can never answer instead of ours.
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const s = net.createServer();
+    s.on('error', reject);
+    s.listen(0, '127.0.0.1', () => {
+      const { port } = s.address();
+      s.close(() => resolve(port));
+    });
+  });
+}
+
+function newProfile(port) {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'mcz-ff-'));
+  fs.writeFileSync(path.join(profile, 'user.js'), [
+    `user_pref("marionette.port", ${port});`,
+    'user_pref("browser.shell.checkDefaultBrowser", false);',
+    'user_pref("datareporting.policy.dataSubmissionEnabled", false);',
+    'user_pref("browser.aboutwelcome.enabled", false);',
+    'user_pref("app.update.auto", false);',
+    '',
+  ].join('\n'));
+  return profile;
+}
+
+function launch(profile, headless) {
+  const args = ['--marionette', '-no-remote', '-profile', profile];
+  if (headless) args.push('--headless');
+  const ff = spawn(FIREFOX, args, { stdio: 'ignore' });
+  ff.on('error', (e) => { ff.failed = `could not start ${FIREFOX} (${e.message}); set FIREFOX=/path/to/firefox`; });
+  return ff;
+}
+
+// Firefox may restart itself (e.g. right after it updated), so the process we started is not a reliable
+// handle: find "our" Firefox by its throwaway profile folder instead.
+function running(profile) {
+  return spawnSync('pgrep', ['-f', '--', '-profile ' + profile], { encoding: 'utf8' }).stdout.trim() !== '';
+}
+
+function stopSync(profile, ff) {
+  if (ff && ff.exitCode === null) ff.kill();
+  spawnSync('pkill', ['-f', '--', '-profile ' + profile]);
+  for (let i = 0; i < 50 && running(profile); i++) spawnSync('sleep', ['0.2']);
+  if (running(profile)) spawnSync('pkill', ['-9', '-f', '--', '-profile ' + profile]);
+  fs.rmSync(profile, { recursive: true, force: true });
+}
+
+// ---------- Marionette (length-prefixed JSON over TCP: "<bytes>:<json>") ----------
+
+class Marionette {
+  static async connect(port, failed = () => null) {
+    for (let i = 0; i < 100; i++) {
+      if (failed()) throw new Error(failed());
+      const sock = await new Promise((resolve) => {
+        const s = net.createConnection({ host: '127.0.0.1', port });
+        s.once('connect', () => resolve(s));
+        s.once('error', () => resolve(null));
+      });
+      if (sock) {
+        const m = new Marionette(sock);
+        await m.handshake;
+        return m;
+      }
+      await sleep(300);
+    }
+    throw Object.assign(new Error(`Firefox did not open Marionette port ${port}`), { connection: true });
+  }
+
+  constructor(sock) {
+    this.sock = sock;
+    this.buf = Buffer.alloc(0);
+    this.id = 0;
+    this.pending = new Map(); // id -> { resolve, reject, name, timer }
+    let gotHandshake;
+    this.handshake = new Promise((r) => { gotHandshake = r; });
+    this.onHandshake = gotHandshake;
+    sock.on('data', (chunk) => this.onData(chunk));
+    const fail = (why) => {
+      for (const p of this.pending.values()) {
+        clearTimeout(p.timer);
+        p.reject(Object.assign(new Error(why), { connection: true }));
+      }
+      this.pending.clear();
+    };
+    sock.on('close', () => fail('Firefox closed the Marionette connection'));
+    sock.on('error', (e) => fail('Marionette connection error: ' + e.message));
+  }
+
+  onData(chunk) {
+    this.buf = Buffer.concat([this.buf, chunk]);
+    for (;;) {
+      const colon = this.buf.indexOf(0x3a); // ':'
+      if (colon < 0) return;
+      const n = parseInt(this.buf.subarray(0, colon).toString(), 10);
+      if (this.buf.length < colon + 1 + n) return;
+      const msg = JSON.parse(this.buf.subarray(colon + 1, colon + 1 + n).toString('utf8'));
+      this.buf = this.buf.subarray(colon + 1 + n);
+      if (this.onHandshake) { this.onHandshake(msg); this.onHandshake = null; continue; }
+      // [1, id, error, result]
+      const p = Array.isArray(msg) && msg[0] === 1 && this.pending.get(msg[1]);
+      if (!p) continue;
+      this.pending.delete(msg[1]);
+      clearTimeout(p.timer);
+      if (msg[2]) p.reject(new Error(`${p.name}: ${msg[2].message || JSON.stringify(msg[2])}`));
+      else p.resolve(msg[3]);
+    }
+  }
+
+  cmd(name, params = {}, timeoutMs = 180000) {
+    const id = ++this.id;
+    const data = Buffer.from(JSON.stringify([0, id, name, params]), 'utf8');
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error(`${name}: no answer from Firefox in ${timeoutMs / 1000}s`));
+      }, timeoutMs);
+      this.pending.set(id, { resolve, reject, name, timer });
+      this.sock.write(Buffer.concat([Buffer.from(data.length + ':'), data]));
+    });
+  }
+
+  async js(script, ...args) {
+    const r = await this.cmd('WebDriver:ExecuteScript', { script, args });
+    return r && r.value;
+  }
+
+  close() {
+    this.sock.destroy();
+  }
+}
+
+// Connect, load the extension, open url. Retries if Firefox restarts itself on the way.
+async function startSession(port, profile, ff, url, attempts = 3) {
+  for (let attempt = 0; ; attempt++) {
+    let m;
+    try {
+      m = await Marionette.connect(port, () => ff.failed);
+      await m.cmd('WebDriver:NewSession', { capabilities: {} });
+      const addon = (await m.cmd('Addon:Install', { path: ROOT, temporary: true })).value;
+      await m.cmd('WebDriver:Navigate', { url });
+      return { m, addon };
+    } catch (e) {
+      if (m) m.close();
+      if (ff.failed) throw new Error(ff.failed);
+      if (!e.connection || attempt === attempts - 1 || !running(profile)) {
+        throw new Error(`Firefox went away while starting (${e.message})`);
+      }
+      await sleep(2000); // it is restarting: connect to the new process
+    }
+  }
+}
+
+// ---------- the test ----------
+
+async function run(a, m) {
+  const fails = [];
+  const check = (cond, what) => {
+    console.log((cond ? '  ok   ' : '  FAIL ') + what);
+    if (!cond) fails.push(what);
+  };
+
+  const screenshot = async (suffix) => {
+    if (!a.screenshot) return;
+    const png = (await m.cmd('WebDriver:TakeScreenshot', { full: false })).value;
+    const file = suffix ? a.screenshot.replace(/\.[^./]*$/, '') + suffix : a.screenshot;
+    fs.writeFileSync(file, Buffer.from(png, 'base64'));
+    console.log('screenshot:', file);
+  };
+
+  let button = null, seenFloating = false;
+  for (let i = 0; i < 300; i++) {
+    button = await m.js(`
+      const h = document.getElementById('mcz-stock-btn');
+      if (!h || !h.isConnected) return null;
+      if (h.classList.contains('floating')) return 'floating';
+      const b = h.shadowRoot.querySelector('.btn').getBoundingClientRect();
+      const bar = h.parentElement.getBoundingClientRect();
+      return {text: h.shadowRoot.querySelector('.btn').textContent, inBar: true,
+              offCenterPx: Math.round(((b.top + b.bottom) - (bar.top + bar.bottom)) / 2)};`);
+    if (button === 'floating') seenFloating = true;
+    else if (button) break;
+    await sleep(100);
+  }
+  console.log('button:', fmt(button));
+  if (!button || typeof button !== 'object') throw new Error('button not shown in the deck bar');
+  if (a.screenshot) {
+    // Hide (not accept) Moxfield's consent dialog in this throwaway profile so the bar is visible.
+    await m.js(`for (const e of document.querySelectorAll('body *')) {
+                  if (/You control your privacy/.test(e.textContent) && e.children.length &&
+                      getComputedStyle(e).position === 'fixed') e.style.display = 'none'; }`);
+    await screenshot('-bar.png');
+  }
+
+  const panelJs = `
+    const r = document.getElementById('mcz-stock-host').shadowRoot;
+    const p = r.querySelector('.panel'), f = r.querySelector('footer'), b = r.querySelector('.body');
+    const rows = [...r.querySelectorAll('tbody tr')].filter(tr => !tr.hidden)
+      .map(tr => [...tr.cells].map(c => c.textContent));
+    const footer = f ? f.innerText : '';
+    return {hidden: !p || p.hidden, footer, body: b ? b.innerText.slice(0, 300) : '', rows,
+            done: !!rows.length && !footer.startsWith('Checking') && !rows.some(r => r.includes('…'))};`;
+  const panel = () => m.js(panelJs);
+
+  const waitDone = async (started = false) => {
+    const t0 = now(), end = t0 + a.timeout;
+    let seenChecking = started;
+    while (now() < end) {
+      const st = await panel();
+      seenChecking = seenChecking || st.footer.startsWith('Checking');
+      if (st.done && seenChecking) return [st, now() - t0];
+      if (!st.rows.length && st.body.includes('HTTP')) return [st, now() - t0];
+      await sleep(200);
+    }
+    return [await panel(), now() - t0];
+  };
+
+  const clickMainButton = () => m.js("document.getElementById('mcz-stock-btn').shadowRoot.querySelector('.btn').click();");
+
+  const clickText = async (selector, text) => {
+    const ok = await m.js(`const [sel, text] = arguments;
+      const e = [...document.getElementById('mcz-stock-host').shadowRoot.querySelectorAll(sel)]
+        .find(x => x.textContent.includes(text) || (x.getAttribute('aria-label') || '').includes(text));
+      if (!e) return false; (e.querySelector('input') || e).click(); return true;`, selector, text);
+    if (!ok) throw new Error(`no ${selector} with text ${fmt(text)}`);
+  };
+
+  const setFoil = (value) => m.js(`const s = document.getElementById('mcz-stock-host').shadowRoot.querySelector('select');
+    s.value = arguments[0]; s.dispatchEvent(new Event('change'));`, value);
+
+  const have = (st, shop) => {
+    for (const line of st.footer.split('\n')) {
+      if (line.startsWith(shop + ':')) return parseInt(line.split(':').slice(1).join(':').split('/')[0], 10);
+    }
+    return null;
+  };
+  const SHOP_NAMES = ['Černý rytíř', 'Najáda'];
+  const totals = (st) => Object.fromEntries(SHOP_NAMES.map((sh) => [sh, have(st, sh)]));
+
+  check(!seenFloating, 'button never showed up outside the purple bar while the page loaded');
+
+  // src/page-hook.js caught Moxfield's own deck request: ask it the way content.js does.
+  const hook = (await m.cmd('WebDriver:ExecuteAsyncScript', { script: `
+    const done = arguments[arguments.length - 1];
+    const id = location.pathname.split('/')[2];
+    const t = setTimeout(() => done(null), 3000);
+    window.addEventListener('message', (ev) => {
+      const d = ev.data;
+      if (d && d.source === 'mcz-hook' && d.kind === 'deck' && d.id === id) {
+        clearTimeout(t);
+        const cards = Object.values(d.data.boards || {}).reduce((n, b) => n + Object.keys(b.cards || {}).length, 0);
+        done({name: d.data.name, cards});
+      }
+    });
+    window.postMessage({source: 'mcz-content', kind: 'ask', id}, location.origin);`, args: [] })).value;
+  check(!!(hook && hook.cards), `page hook captured the deck from Moxfield's own request (${fmt(hook)})`);
+
+  const settingsJs = `
+    const r = document.getElementById('mcz-stock-host').shadowRoot;
+    const g = [...r.querySelectorAll('header button')].find(b => b.getAttribute('aria-label').startsWith('Settings'));
+    return {open: !r.querySelector('.settings').hidden, dot: g.classList.contains('changed'),
+            label: g.getAttribute('aria-label')};`;
+
+  await clickMainButton();
+  const [st, tFirst] = await waitDone();
+  console.log(`first check: ${tFirst.toFixed(1)}s`);
+  console.log('footer:\n  ' + st.footer.replace(/\n/g, '\n  '));
+  for (const row of (a.rows ? st.rows : st.rows.slice(0, 8))) console.log('  ' + row.join(' | '));
+  if (!a.rows && st.rows.length > 8) console.log(`  … ${st.rows.length - 8} more rows (--rows to print all)`);
+  const errors = st.rows.filter((r) => r.includes('error'));
+  check(st.rows.length && !errors.length, `all lookups succeeded (${st.rows.length} rows, ${errors.length} with errors)`);
+  const base = totals(st);
+  check(Object.values(base).every((v) => v !== null), 'footer totals for both shops: ' + fmt(base));
+  const mix = have(st, 'Cheapest mix');
+  console.log('  ' + (st.footer.split('\n').find((l) => l.startsWith('Cheapest mix:')) || ''));
+  check(mix !== null && mix >= Math.max(...Object.values(base).map((v) => v || 0)),
+    `cheapest mix covers at least as many cards as the better shop (${mix} vs ${fmt(base)})`);
+
+  // Hover preview: hovering a shop cell shows that shop's printing over Moxfield's card image,
+  // or beside the panel when Moxfield's image is off screen.
+  const hoverJs = `
+    const r = document.getElementById('mcz-stock-host').shadowRoot;
+    const cell = arguments[2] ? r.querySelectorAll('tbody tr:not([hidden]) td:nth-child(2)')[arguments[0]]
+      : [...r.querySelectorAll('tbody td.s.ok')][arguments[0]];
+    if (!cell) return null;
+    cell.dispatchEvent(new MouseEvent(arguments[1] ? 'mouseenter' : 'mouseleave'));
+    return true;`;
+  const previewJs = `
+    const r = document.getElementById('mcz-stock-host').shadowRoot, box = r.querySelector('.preview');
+    const w = document.querySelector('.deckview-image-container .deckview-image-wrapper');
+    const rr = (e) => { const b = e.getBoundingClientRect(); return [b.left, b.top, b.width].map(Math.round); };
+    if (!box) return null;
+    const img = box.querySelector('img');
+    return { shown: !box.hidden, rect: rr(box), slot: w ? rr(w) : null, panel: rr(r.querySelector('.panel')),
+             src: img.src, loaded: img.complete && img.naturalWidth > 0, cap: box.querySelector('.cap').textContent,
+             vh: innerHeight };`;
+  const hoverPreview = async (i = 0, name = false) => {
+    await m.js(hoverJs, i, true, name);
+    let pv = null;
+    for (let k = 0; k < 50; k++) { // the image comes from the network
+      pv = await m.js(previewJs);
+      if (pv && pv.loaded) break;
+      await sleep(200);
+    }
+    return pv;
+  };
+
+  let pv = await hoverPreview();
+  console.log('  preview:', fmt(pv));
+  check(pv && pv.shown && pv.loaded && pv.src.startsWith('https://'),
+    `hovering a shop cell shows that printing's image (loaded: ${pv && pv.src})`);
+  check(pv && pv.cap.includes(' Kč · '), `the preview caption names shop, price and copy (${pv && pv.cap})`);
+  const slotVisible = pv && pv.slot && pv.slot[2] > 0 && pv.slot[1] >= 0 && pv.slot[1] + pv.slot[2] * 1.4 <= pv.vh;
+  if (pv && !slotVisible) {
+    check(pv.rect[0] + pv.rect[2] <= pv.panel[0],
+      `Moxfield's image is off screen: the preview sits left of the panel (${fmt(pv.rect)}, panel ${fmt(pv.panel)})`);
+  }
+  await m.js(hoverJs, 0, false);
+  check(!(await m.js(previewJs)).shown, 'leaving the cell hides the preview');
+  pv = await hoverPreview(0, true);
+  check(pv && pv.shown && pv.loaded && pv.src.startsWith('https://assets.moxfield.net/cards/') && pv.cap.startsWith('In deck'),
+    `hovering a card name shows the deck's printing (${pv && pv.cap}, ${pv && pv.src})`);
+  await m.js(hoverJs, 0, false, true);
+  await m.js("document.querySelector('.deckview-image-container').scrollIntoView({block: 'start'}); window.scrollBy(0, -20);");
+  await sleep(500);
+  pv = await hoverPreview(1);
+  check(pv && pv.shown && pv.slot && same(pv.rect, pv.slot),
+    `with Moxfield's card image on screen, the preview covers it exactly (${fmt(pv && pv.rect)} vs ${fmt(pv && pv.slot)})`);
+  await screenshot('-preview.png');
+  await m.js(hoverJs, 1, false);
+  await m.js('window.scrollTo(0, 0);');
+
+  check(!(await m.js(settingsJs)).open, 'settings are hidden when the panel opens');
+  await clickText('header button', 'Settings');
+  check((await m.js(settingsJs)).open, 'the gear button shows the settings');
+  let ownedUi = await m.js(`return [...document.getElementById('mcz-stock-host').shadowRoot.querySelectorAll('.settings label')]
+    .slice(-2).map(l => ({text: l.textContent, disabled: l.querySelector('input').disabled, title: l.title}));`);
+  check(ownedUi.length === 2 && ownedUi[0].text === 'Skip cards I own' && ownedUi.every((x) => x.disabled),
+    'logged out: the owned-cards settings are shown but disabled ' + fmt(ownedUi));
+  await clickText('label', 'Include worse than NM');
+  check((await m.js(settingsJs)).dot, 'gear shows a dot while a setting differs from the defaults');
+  const worse = totals(await panel());
+  check(SHOP_NAMES.every((k) => worse[k] >= base[k]), `worse conditions: covered cards ${fmt(base)} -> ${fmt(worse)}`);
+  await clickText('label', 'Include worse than NM');
+  await setFoil('foil');
+  const foil = totals(await panel());
+  check(SHOP_NAMES.every((k) => foil[k] <= base[k]), `foil only: covered cards ${fmt(base)} -> ${fmt(foil)}`);
+  await setFoil('any');
+  check(same(totals(await panel()), base), 'settings back to defaults restore the totals');
+  check(!(await m.js(settingsJs)).dot, 'no dot on the gear with default settings');
+
+  // Owned cards: we are logged out, so feed content.js a made-up viewer message like page-hook.js sends:
+  // all copies of card A owned (but assigned to other decks), 1 copy of card B, and a proxy of card C.
+  const rows0 = (await panel()).rows;
+  const aName = rows0[0][1];
+  const bRow = rows0.slice(1).find((r) => parseInt(r[0], 10) >= 2) || rows0[1];
+  const cName = rows0.find((r) => r[1] !== aName && r[1] !== bRow[1])[1];
+  await m.js(`const [a, aQty, b, c] = arguments;
+    window.postMessage({source: 'mcz-hook', kind: 'viewer', id: location.pathname.split('/')[2], data: {collection: [
+      {name: a, quantity: aQty, availableQuantity: 0, assignedHereQuantity: 0, isProxy: false, game: 'paper'},
+      {name: b, quantity: 1, availableQuantity: 1, assignedHereQuantity: 0, isProxy: false, game: 'paper'},
+      {name: c, quantity: 9, availableQuantity: 9, assignedHereQuantity: 0, isProxy: true, game: 'paper'}]}},
+      location.origin);`, aName, parseInt(rows0[0][0], 10), bRow[1], cName);
+  await sleep(300);
+  ownedUi = await m.js(`return [...document.getElementById('mcz-stock-host').shadowRoot.querySelectorAll('.settings label')]
+    .slice(-2).map(l => l.querySelector('input').disabled);`);
+  check(same(ownedUi, [false, true]), `with collection data, "Skip cards I own" is enabled (${fmt(ownedUi)})`);
+  await clickText('label', 'Skip cards I own');
+  const rowJs = `const n = arguments[0];
+    const tr = [...document.getElementById('mcz-stock-host').shadowRoot.querySelectorAll('tbody tr')]
+      .find(t => t.cells[1].textContent === n);
+    return {cells: [...tr.cells].map(c => c.textContent), owned: tr.classList.contains('owned')};`;
+  const ra = await m.js(rowJs, aName), rb = await m.js(rowJs, bRow[1]), rc = await m.js(rowJs, cName);
+  const footer = (await panel()).footer;
+  check(ra.owned && same(ra.cells.slice(2), ['owned', 'owned']), 'fully owned card is dimmed and marked owned ' + fmt(ra));
+  // In a singleton deck the 1 owned copy covers card B completely.
+  check(rb.cells[0] === `${parseInt(bRow[0], 10) - 1}/${bRow[0]}` && rb.owned === (bRow[0] === '1'),
+    `owning 1 copy: the # column shows copies to buy / in deck (${fmt(rb.cells.slice(0, 2))})`);
+  check(!rc.owned && !rc.cells[0].includes('/'), `proxies do not count as owned (${fmt(rc.cells.slice(0, 2))})`);
+  check(footer.includes(`you own ${parseInt(rows0[0][0], 10) + 1} cards (not counted)`), 'footer counts owned cards');
+  await clickText('label', 'Not copies in my other decks');
+  const ra2 = await m.js(rowJs, aName); // it was checked before "Skip cards I own" went on, so results are there
+  check(!ra2.owned && !ra2.cells.includes('owned') && !ra2.cells.includes('…'),
+    `copies assigned to other decks stop counting (${fmt(ra2.cells)})`);
+  await clickText('label', 'Not copies in my other decks');
+  await clickText('label', 'Skip cards I own');
+  check(same(totals(await panel()), base) && !(await m.js(rowJs, aName)).owned,
+    'turning "Skip cards I own" off restores the totals');
+  check(!(await m.js(settingsJs)).dot, 'no dot on the gear after turning the owned settings off');
+
+  await clickText('header button', 'Settings');
+  check(!(await m.js(settingsJs)).open, 'the gear button hides the settings again');
+
+  await clickText('header button', 'Close');
+  check((await panel()).hidden, 'Close hides the panel');
+  await clickMainButton();
+  const st2 = await panel();
+  check(!st2.hidden && st2.done && have(st2, 'Najáda') === base['Najáda'],
+    'reopening shows the same results without re-checking');
+
+  const layoutJs = `
+    const r = document.getElementById('mcz-stock-host').shadowRoot, p = r.querySelector('.panel');
+    const pr = p.getBoundingClientRect();
+    const btn = document.getElementById('mcz-stock-btn');
+    const bar = btn && btn.parentElement ? btn.parentElement.closest('*') : null;
+    let fixedBar = bar; while (fixedBar && getComputedStyle(fixedBar).position !== 'fixed') fixedBar = fixedBar.parentElement;
+    const main = document.getElementById('maincontent');
+    return {vw: innerWidth, vh: innerHeight, panelLeft: Math.round(pr.left), panelWidth: Math.round(pr.width),
+            panelTop: Math.round(pr.top), panelBottom: Math.round(pr.bottom), panelHeight: Math.round(pr.height),
+            barTop: fixedBar ? Math.round(fixedBar.getBoundingClientRect().top) : null, hidden: p.hidden,
+            docked: p.classList.contains('docked'),
+            htmlMargin: getComputedStyle(document.documentElement).marginRight,
+            barRight: fixedBar ? Math.round(fixedBar.getBoundingClientRect().right) : null,
+            mainRight: main ? Math.round(main.getBoundingClientRect().right) : null,
+            moved: document.querySelectorAll('[data-mcz-dock-right]').length,
+            buttons: [...r.querySelectorAll('header button')].map(b => b.getAttribute('aria-label').split(/[:,]/)[0]
+              + (b.getAttribute('aria-pressed') === 'true' ? ' (on)' : '')).join(' | ')};`;
+
+  const exact = st2.rows.reduce((n, r) => n + r.slice(2).filter((c) => c.includes('⌖')).length, 0);
+  check(exact > 0 && !st2.rows.some((r) => r.some((c) => c.includes('★'))), `exact-printing mark is ⌖ (${exact} cells), no ★`);
+
+  const before = await m.js(layoutJs);
+  console.log('  floating layout:', fmt(before));
+  check(before.panelWidth <= before.vw / 2,
+    `floating panel is at most half the window wide (${before.panelWidth} of ${before.vw} px)`);
+  check(before.panelHeight <= before.vh / 2 + 1,
+    `floating panel is at most half the window tall (${before.panelHeight} of ${before.vh} px)`);
+  check(before.barTop !== null && before.panelBottom <= before.barTop,
+    `floating panel ends above the purple deck bar (panel bottom ${before.panelBottom}, bar top ${before.barTop})`);
+  await clickText('header button', 'Dock to the side');
+  const d = await m.js(layoutJs);
+  console.log('  docked layout:', fmt(d));
+  check(d.docked && d.htmlMargin === `${d.panelWidth}px`, `Dock: page gets a right margin as wide as the panel (${d.htmlMargin})`);
+  check(d.barRight !== null && d.barRight <= d.panelLeft + 1,
+    `Dock: purple deck bar ends where the panel starts (${d.barRight} <= ${d.panelLeft})`);
+  check(d.mainRight !== null && d.mainRight <= d.panelLeft + 1,
+    `Dock: deck content ends where the panel starts (${d.mainRight} <= ${d.panelLeft})`);
+  await screenshot('-docked.png');
+  await clickText('header button', 'Close');
+  const c = await m.js(layoutJs);
+  check(c.htmlMargin === before.htmlMargin && c.moved === 0 && c.barRight === before.barRight,
+    'Close while docked gives the page its full width back');
+  await clickMainButton();
+  check((await m.js(layoutJs)).docked, 'reopening keeps it docked');
+
+  await m.cmd('WebDriver:Refresh');
+  for (let i = 0; i < 60; i++) {
+    if (await m.js("const h=document.getElementById('mcz-stock-btn'); return !!h && !h.classList.contains('floating');")) break;
+    await sleep(500);
+  }
+  await clickMainButton();
+  const [st3, tCached] = await waitDone(true);
+  check(tCached < Math.max(3, tFirst / 4) && have(st3, 'Najáda') === base['Najáda'],
+    `after page reload, results come from the cache (${tCached.toFixed(1)}s vs ${tFirst.toFixed(1)}s first time)`);
+
+  check((await m.js(layoutJs)).docked, 'Dock setting is remembered after a page reload');
+  await clickText('header button', 'click to float');
+  const f = await m.js(layoutJs);
+  check(!f.docked && f.htmlMargin === before.htmlMargin && f.moved === 0 && f.barRight === before.barRight,
+    'Float restores the page exactly ' + fmt(f));
+
+  // Stop: start a fresh check, hover the spinning refresh button (it turns into ⊗), click it.
+  const refreshJs = `
+    const b = document.getElementById('mcz-stock-host').shadowRoot.querySelector('header button');
+    const r = b.getBoundingClientRect(), shown = [...b.querySelectorAll('svg')]
+      .filter(x => getComputedStyle(x).display !== 'none').map(x => x.getAttribute('class'));
+    return {label: b.getAttribute('aria-label'), disabled: b.disabled, spinning: b.classList.contains('spinning'),
+            shown, x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2)};`;
+  await clickText('header button', 'Refresh');
+  await sleep(4000);
+  const rbtn = await m.js(refreshJs);
+  check(rbtn.spinning && !rbtn.disabled && rbtn.label.startsWith('Stop'),
+    'while checking, the refresh button is a clickable "Stop checking" button');
+  await m.cmd('WebDriver:PerformActions', { actions: [{ type: 'pointer', id: 'mouse',
+    parameters: { pointerType: 'mouse' }, actions: [
+      { type: 'pointerMove', duration: 0, origin: 'viewport', x: rbtn.x, y: rbtn.y }] }] });
+  const hovered = await m.js(refreshJs);
+  check(same(hovered.shown, ['i-stop']), `hovering it shows the stop icon instead of the spinner (${fmt(hovered.shown)})`);
+  await screenshot('-stop-hover.png');
+  const beforeStop = (await panel()).footer;
+  await clickText('header button', 'Stop checking');
+  const [stStop, tStop] = await waitDone(true);
+  const unchecked = stStop.rows.reduce((n, r) => n + r.slice(2).filter((x) => x === '?').length, 0);
+  console.log(`  before stop: ${beforeStop.split('\n')[0]} | stopped in ${tStop.toFixed(1)}s`);
+  console.log(`  after stop:  ${stStop.footer.split('\n')[0]}`);
+  check(stStop.footer.startsWith('Stopped:') && unchecked > 0 && tStop < 10,
+    `Stop ends the check within seconds, keeps found results, marks ${unchecked} unchecked cells with ?`);
+  await m.cmd('WebDriver:ReleaseActions');
+  check((await m.js(refreshJs)).label.startsWith('Continue'), 'after stopping, the button continues the check');
+
+  const foundBefore = new Map();
+  for (const r of stStop.rows) r.slice(2).forEach((x, i) => { if (x !== '?') foundBefore.set(r[1] + '\0' + i, x); });
+  await clickText('header button', 'Continue');
+  await sleep(300);
+  const first = (await panel()).footer.split('\n')[0];
+  const total = first.startsWith('Checking') ? parseInt(first.split('/')[1], 10) : null;
+  const [stCont, tCont] = await waitDone(true);
+  const kept = stCont.rows.every((r) => r.slice(2).every((x, i) => !foundBefore.has(r[1] + '\0' + i) || foundBefore.get(r[1] + '\0' + i) === x));
+  const left = stCont.rows.reduce((n, r) => n + r.slice(2).filter((x) => x === '?').length, 0);
+  console.log(`  continue: ${first} -> ${stCont.footer.split('\n')[0]} (${tCont.toFixed(1)}s)`);
+  check(total === unchecked, `Continue looks up only the ${unchecked} unchecked cells (progress total ${total})`);
+  check(kept && left === 0 && !stCont.footer.startsWith('Stopped'),
+    `Continue keeps the results found before and fills in every ? (${left} left)`);
+  check((await m.js(refreshJs)).label.startsWith('Refresh'), 'once complete, the button is a full Refresh again');
+
+  await clickText('header button', 'Refresh');
+  const [st4, tRefresh] = await waitDone();
+  check(st4.done && !st4.rows.some((r) => r.includes('error')), `Refresh re-checks the shops (${tRefresh.toFixed(1)}s)`);
+  check(st4.footer.includes('just now'), 'after Refresh the footer says "checked just now"');
+
+  const nRows = st4.rows.length;
+  await clickText('label', 'Skip basic lands');
+  const [st5] = await waitDone();
+  const names4 = new Set(st4.rows.map((r) => r[1]));
+  const added = st5.rows.map((r) => r[1]).filter((n) => !names4.has(n));
+  check(st5.rows.length > nRows && st5.done && !st5.rows.some((r) => r.includes('error')),
+    `unticking "Skip basic lands" checks the basics too (+${added.length} rows: ${added.join(', ')})`);
+  const multiNames = new Set(st5.rows.filter((r) => /^\d+$/.test(r[0]) && parseInt(r[0], 10) > 1).map((r) => r[1]));
+  const widthJs = `document.getElementById('mcz-stock-host').shadowRoot.querySelector('.panel').style.width = arguments[0];`;
+  const measureJs = `
+    const b = document.getElementById('mcz-stock-host').shadowRoot.querySelector('.body');
+    return { over: b.scrollWidth - b.clientWidth, wrap: b.querySelector('table').classList.contains('wrap') };`;
+  // Measured on a narrow panel (480 px, e.g. a ~960 px window), where long cells would overflow;
+  // the panel re-fits its table on the next frame.
+  const overflow = async () => {
+    await m.js(widthJs, '480px');
+    await sleep(300);
+    const { over } = await m.js(measureJs);
+    await m.js(widthJs, '');
+    await sleep(300);
+    return over;
+  };
+  check(multiNames.size && !st5.rows.some((r) => multiNames.has(r[1]) && r.slice(2).some((x) => x.includes('×'))),
+    `by default, cards with several copies show the price of one copy (${[...multiNames].sort().join(', ')})`);
+  check(await overflow() <= 1, 'the table fits a narrow panel without scrolling sideways');
+  check(!(await m.js(measureJs)).wrap, 'on a wide panel, price cells stay on one line');
+  await clickText('label', 'Price for all copies');
+  await sleep(300);
+  const multi = (await panel()).rows.filter((r) => multiNames.has(r[1]));
+  console.log('  several copies:', fmt(multi.slice(0, 3)));
+  check(multi.length && multi.every((r) => r.slice(2).every((x) => x.includes('×') || x === '—')),
+    '"Price for all copies" shows what the copies cost together ("N× = …")');
+  const over = await overflow();
+  check(over <= 1, `with "Price for all copies" the table still fits without scrolling sideways (${over}px over)`);
+  await clickText('label', 'Price for all copies');
+  await clickText('label', 'Skip basic lands');
+  check((await panel()).rows.length === nRows, 'ticking it again hides them');
+
+  await screenshot('');
+  console.log('RESULT:', fails.length ? `FAIL (${fails.length})` : 'OK');
+  return fails.length ? 1 : 0;
+}
+
+async function main() {
+  const { values, positionals } = parseArgs({
+    allowPositionals: true,
+    options: {
+      screenshot: { type: 'string' },
+      show: { type: 'boolean', default: false }, // show the Firefox window instead of headless
+      timeout: { type: 'string', default: '180' },
+      rows: { type: 'boolean', default: false }, // print every result row
+    },
+  });
+  const a = { ...values, timeout: Number(values.timeout), deck: positionals[0] || DEFAULT_DECK };
+  if (a.screenshot) a.screenshot = path.resolve(a.screenshot);
+
+  const port = await freePort();
+  const profile = newProfile(port);
+  const ff = launch(profile, !a.show);
+  let cleaned = false;
+  const cleanup = () => { if (!cleaned) { cleaned = true; stopSync(profile, ff); } };
+  process.on('SIGINT', () => { cleanup(); process.exit(130); });
+  let m;
+  try {
+    const s = await startSession(port, profile, ff, a.deck);
+    m = s.m;
+    console.log('add-on:', fmt(s.addon));
+    return await run(a, m);
+  } catch (e) {
+    console.log('FAIL:', e.message);
+    return 1;
+  } finally {
+    if (m) m.close();
+    cleanup();
+  }
+}
+
+main().then((code) => process.exit(code));

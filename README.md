@@ -75,7 +75,7 @@ src/shops/najada.js      Najáda adapter
 icons/icon.svg           extension icon
 docs/PLAN.md             design notes, shop API details, milestones
 test/                    unit tests (Node, no network, no Firefox)
-tools/                   Firefox test helpers (Python 3, no dependencies)
+tools/smoke.js           Firefox smoke test (Node, no dependencies)
 package.json             development scripts (web-ext, tests); not part of the extension
 ```
 
@@ -86,6 +86,7 @@ After `npm install`:
 | `npm test` | unit tests: pricing, settings, deck and collection reading, name matching, both shop adapters against canned API responses, the background cache. About a second, no network. |
 | `npm run lint` | `web-ext lint`, the same validator addons.mozilla.org runs on upload |
 | `npm run check` | both of the above |
+| `npm run smoke` | the Firefox smoke test (below), about 4 minutes |
 | `npm start` | `web-ext run`: Firefox with the extension, reloaded on every file change |
 | `npm run build` | the package to sign |
 
@@ -93,20 +94,18 @@ The unit tests load the real source files into a Node `vm` context the way Firef
 scripts sharing one scope), with `fetch` and `browser.storage` replaced by fakes. The content script's
 UI isn't covered there; the Firefox smoke test below covers it against live data.
 
-Test helpers use Firefox's built-in Marionette protocol with a throwaway profile, so they need no Node,
-Selenium or geckodriver and never touch your own Firefox profile:
+The smoke test runs the real panel in headless Firefox against live shop data: it loads a public deck,
+clicks the button, prints the results table and checks the panel's behaviour (settings, owned cards with a
+made-up collection, docking, cache, Stop/Continue, hover previews, table width):
 
 ```bash
-python3 tools/run_firefox.py [deck_url]
+npm run smoke -- [deck_url] [--screenshot out.png] [--show] [--rows]
 ```
 
-opens a normal Firefox window with the extension loaded.
-
-```bash
-python3 tools/ff_test.py [deck_url] [--screenshot out.png] [--show] [--rows]
-```
-
-runs a headless smoke test: loads a deck, clicks the button and prints the results table.
+It drives Firefox over its built-in Marionette protocol with Node's own `net` module, so it needs no
+Selenium, geckodriver or npm packages, and it uses a throwaway profile that never touches your own.
+`--show` shows the Firefox window, `--screenshot` also saves shots of the bar, the hover preview, the
+docked panel and the Stop button.
 
 Set `FIREFOX=/path/to/firefox` if Firefox is not at `/Applications/Firefox.app` (macOS default).
 

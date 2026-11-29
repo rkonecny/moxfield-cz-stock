@@ -117,9 +117,11 @@ for running, linting and building; its ignore list lives under `webExt` in packa
 against canned responses (name filtering, Najáda's order limit and paging, 429 → retry) and the background
 cache (TTL, force, startup prune, errors not cached). `npm run lint` runs `web-ext lint` (AMO's validator).
 
-`python3 tools/ff_test.py [deck_url] [--screenshot out.png] [--show]` runs headless Firefox with a
-throwaway profile via Marionette, loads the extension as a temporary add-on, clicks the button and prints the table.
-`python3 tools/run_firefox.py [url]` opens a normal Firefox window (throwaway profile) with the extension loaded.
+`npm run smoke -- [deck_url] [--screenshot out.png] [--show] [--rows]` (`tools/smoke.js`) runs headless Firefox
+with a throwaway profile via Marionette (Node's `net`, no dependencies), loads the extension as a temporary
+add-on, clicks the button, prints the table and checks the panel against live data. `npm start` (`web-ext run`)
+opens a normal Firefox window (throwaway profile) with the extension loaded. (Both replaced the earlier Python
+helpers on 2026-11-29.)
 
 ## Milestones
 
@@ -238,12 +240,12 @@ Moxfield ever makes wrapping `fetch` unreliable.
    deck switching without reload.
 10. **Owned cards**: owned counts, the two settings, `need` in the table and totals, skipping fully owned
     cards in the shop queue.
-11. **Docs and review**: README, this plan, AMO notes; re-run `tools/ff_test.py` on a public deck (logged
+11. **Docs and review**: README, this plan, AMO notes; re-run the smoke test on a public deck (logged
     out, so it checks the fallback path).
 
 ### Testing
 
-`tools/ff_test.py` uses a throwaway, logged-out profile, so it can only check that public decks still work
+The smoke test (`tools/smoke.js`) uses a throwaway, logged-out profile, so it can only check that public decks still work
 and that the panel degrades cleanly without viewer data. Private decks and owned cards need a manual test
 in your own logged-in Firefox (temporary add-on via `about:debugging`):
 
