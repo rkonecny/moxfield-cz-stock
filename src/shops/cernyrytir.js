@@ -2,6 +2,7 @@
 'use strict';
 
 const CERNYRYTIR_API = 'https://eshop-api.cernyrytir.eu/api/public/card/list?eshop_mode=STANDARD';
+const CERNYRYTIR_BASKET_API = 'https://eshop-api.cernyrytir.eu/api/public/basket/item/insert?basket_sort=INSERTED_AT';
 
 // Scryfall's image of a printing (front face) from its id: cards.scryfall.io/normal/front/a/b/ab….jpg
 function scryfallImage(id) {
@@ -16,7 +17,34 @@ const cernyrytir = {
     return 'https://cernyrytir.cz/search?q=' + encodeURIComponent(name);
   },
 
-  // -> [{ shop, name, set, scryfallId, image, foil, condition, language, priceCzk, available }]
+  cartUrl: 'https://cernyrytir.cz/basket',
+
+  // Put copies into the (anonymous) basket `basketUid`; the shop creates the basket on the first insert.
+  // items: [{ id, qty, priceCzk }] (id = an offer's itemId). -> [{ id, qty, added, priceCzk, error? }] per item:
+  // `added` = copies now in the basket (the shop clamps to its stock), `priceCzk` = the price it charges now.
+  async addToCart(items, basketUid) {
+    const out = [];
+    for (const it of items) {
+      try {
+        const r = await fetch(CERNYRYTIR_BASKET_API, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ basketUid, basketType: 'STANDARD', productUid: it.id, quantity: it.qty, eshopLang: 'CZ' }),
+        });
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        const data = await r.json();
+        const op = data.basketItemOperationResult || {};
+        const line = ((data.basketRecord || {}).itemList || []).find((l) => l.productUid === it.id);
+        if (data.status !== 'OK' || !line) throw new Error(op.operationType || data.status || 'rejected');
+        out.push({ id: it.id, qty: it.qty, added: line.quantity, priceCzk: line.unitPrice });
+      } catch (e) {
+        out.push({ id: it.id, qty: it.qty, added: 0, error: String((e && e.message) || e) });
+      }
+    }
+    return out;
+  },
+
+  // -> [{ shop, itemId, name, set, scryfallId, image, foil, condition, language, priceCzk, available }]
   async search(name) {
     const front = name.split(' // ')[0].trim();
     const off = (keys) => Object.fromEntries(keys.map((k) => [k, false]));
@@ -49,6 +77,7 @@ const cernyrytir = {
         if (!(v.availEshopQty > 0)) continue;
         out.push({
           shop: 'cernyrytir',
+          itemId: v.productUid || '',
           name: card.calculatedName || card.name,
           set: m ? m[1].toLowerCase() : '',
           scryfallId: card.scryfallId || '',

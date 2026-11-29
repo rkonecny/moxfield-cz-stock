@@ -120,3 +120,66 @@ function previewPlacement(slot, panel, vw, vh) {
   if (left < PREVIEW_GAP) left = panel.right + PREVIEW_GAP + width <= vw - PREVIEW_GAP ? panel.right + PREVIEW_GAP : PREVIEW_GAP;
   return { left: Math.round(left), top: Math.round(clamp(panel.top, PREVIEW_GAP, vh - height - PREVIEW_GAP)), width };
 }
+
+// ---------- buying ----------
+
+// What to buy for one card. evs = each shop's evaluateOffers() result by shop id (missing ones skipped);
+// choice = 'mix' (cheapest copies at any shop) or one shop id; copy = 'exact' (the deck's printing first, if in
+// stock) or 'cheapest'. -> { choice, copy, have, cost, taken: [{ o, n }], missing, hasExact, cheapestCost, exactCost }
+// cheapestCost / exactCost: what the pick would cost with each copy rule, so the UI can say what the other saves.
+function planCard(evs, want, set, choice, copy) {
+  const ids = choice === 'mix' ? Object.keys(evs) : [choice];
+  const pool = ids.flatMap((id) => (evs[id] ? evs[id].fit : [])).sort(byPrice);
+  const cheapest = fillCheapest(pool, want);
+  const hasExact = !!set && pool.some((o) => o.set === set);
+  const exact = hasExact
+    ? fillCheapest([...pool.filter((o) => o.set === set), ...pool.filter((o) => o.set !== set)], want)
+    : cheapest;
+  const picked = copy === 'cheapest' ? cheapest : exact;
+  return {
+    choice, copy, have: picked.have, cost: picked.cost, taken: picked.taken, missing: want - picked.have,
+    hasExact, cheapestCost: cheapest.cost, exactCost: exact.cost,
+  };
+}
+
+// Sums of many plans: -> { cost, copies, missing, byShop: { [shop]: { cost, copies } } }
+function buyTotals(plans, shopIds) {
+  const byShop = Object.fromEntries(shopIds.map((id) => [id, { cost: 0, copies: 0 }]));
+  let cost = 0, copies = 0, missing = 0;
+  for (const p of plans) {
+    missing += p.missing;
+    for (const { o, n } of p.taken) {
+      const s = byShop[o.shop] || (byShop[o.shop] = { cost: 0, copies: 0 });
+      s.cost += n * o.priceCzk;
+      s.copies += n;
+      cost += n * o.priceCzk;
+      copies += n;
+    }
+  }
+  return { cost, copies, missing, byShop };
+}
+
+// One shop's part of the plans as cart items, one per shop item (copies of a card taken from the same listing
+// are one line; the same listing for two cards can't happen). plans: [{ name, plan }]
+// -> [{ id, qty, priceCzk, name, set, label }]; `id` is '' for an offer without a shop item id.
+function shopItems(plans, shop) {
+  const items = [];
+  for (const { name, plan } of plans) {
+    for (const { o, n } of plan.taken) {
+      if (o.shop !== shop) continue;
+      items.push({
+        id: o.itemId || '', qty: n, priceCzk: o.priceCzk, name: o.name || name, set: o.set || '',
+        label: `${o.condition} ${o.language}${o.foil ? ' foil' : ''}`,
+      });
+    }
+  }
+  return items;
+}
+
+// A list to copy: "2x Sol Ring [C21] NM EN · 30 Kč", then the total.
+function shopList(items) {
+  const kc = (n) => Math.round(n) + ' Kč';
+  const lines = items.map((i) => `${i.qty}x ${i.name}${i.set ? ' [' + i.set.toUpperCase() + ']' : ''} ${i.label} · ${kc(i.priceCzk)}`);
+  const total = items.reduce((s, i) => s + i.qty * i.priceCzk, 0);
+  return [...lines, `Total: ${kc(total)}`].join('\n');
+}

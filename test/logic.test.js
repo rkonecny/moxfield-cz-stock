@@ -13,6 +13,10 @@ const fillCheapest = get('fillCheapest');
 const evaluateOffers = get('evaluateOffers');
 const cheapestMix = get('cheapestMix');
 const previewPlacement = get('previewPlacement');
+const planCard = get('planCard');
+const buyTotals = get('buyTotals');
+const shopItems = get('shopItems');
+const shopList = get('shopList');
 
 const DEFAULTS = { worseConditions: false, otherLanguages: false, foil: 'any' };
 const offer = (priceCzk, available, more = {}) =>
@@ -187,4 +191,70 @@ test('previewPlacement: stays inside the window', () => {
   assert.equal(right.left, 412);
   // no room on either side: the left edge of the page
   assert.equal(previewPlacement(null, rect(100, 100, 700, 300), 900, VH).left, 12);
+});
+
+// ---------- buying ----------
+
+const buyOffer = (shop, priceCzk, available, more = {}) =>
+  offer(priceCzk, available, { shop, itemId: shop + '-' + priceCzk + '-' + (more.set || 'm10'), name: 'Sol Ring', ...more });
+const evsOf = (byShop, want) => Object.fromEntries(Object.entries(byShop)
+  .map(([id, offers]) => [id, evaluateOffers(offers, want, 'c21', DEFAULTS)]));
+
+test('planCard: mix takes the cheapest copies at either shop', () => {
+  const evs = evsOf({ a: [buyOffer('a', 30, 1, { set: 'c21' })], b: [buyOffer('b', 20, 1, { set: 'c21' }), buyOffer('b', 50, 5, { set: 'c21' })] }, 2);
+  const p = planCard(evs, 2, 'c21', 'mix', 'exact');
+  assert.equal(p.have, 2);
+  assert.equal(p.cost, 50);
+  assert.deepEqual(plain(p.taken.map(({ o, n }) => [o.shop, o.priceCzk, n])), [['b', 20, 1], ['a', 30, 1]]);
+  assert.equal(p.missing, 0);
+});
+
+test('planCard: one shop only; what it lacks is missing', () => {
+  const evs = evsOf({ a: [buyOffer('a', 30, 1)], b: [buyOffer('b', 20, 5)] }, 3);
+  const p = planCard(evs, 3, 'c21', 'a', 'exact');
+  assert.equal(p.have, 1);
+  assert.equal(p.missing, 2);
+  assert.deepEqual(plain(p.taken.map(({ o }) => o.shop)), ['a']);
+  assert.equal(planCard(evs, 3, 'c21', 'none-such', 'exact').have, 0);
+});
+
+test('planCard: the deck\'s printing first, and the cheaper copy it gives up is reported', () => {
+  const evs = evsOf({ a: [buyOffer('a', 10, 4, { set: 'm10' }), buyOffer('a', 25, 4, { set: 'c21' })] }, 1);
+  const exact = planCard(evs, 1, 'c21', 'mix', 'exact');
+  assert.equal(exact.taken[0].o.set, 'c21');
+  assert.equal(exact.cost, 25);
+  assert.equal(exact.hasExact, true);
+  assert.equal(exact.cheapestCost, 10);
+  assert.equal(exact.exactCost, 25);
+  const cheap = planCard(evs, 1, 'c21', 'mix', 'cheapest');
+  assert.equal(cheap.taken[0].o.set, 'm10');
+  assert.equal(cheap.cost, 10);
+  assert.equal(cheap.exactCost, 25);
+});
+
+test('planCard: exact copies run out, the rest is the cheapest others; no exact printing = cheapest', () => {
+  const evs = evsOf({ a: [buyOffer('a', 10, 4, { set: 'm10' }), buyOffer('a', 25, 1, { set: 'c21' })] }, 3);
+  const p = planCard(evs, 3, 'c21', 'mix', 'exact');
+  assert.deepEqual(plain(p.taken.map(({ o, n }) => [o.set, n])), [['c21', 1], ['m10', 2]]);
+  const none = planCard(evs, 3, 'zzz', 'mix', 'exact');
+  assert.equal(none.hasExact, false);
+  assert.equal(none.cost, none.cheapestCost);
+});
+
+test('buyTotals and shopItems: per shop sums and cart lines', () => {
+  const evs = evsOf({ a: [buyOffer('a', 30, 2, { set: 'c21' })], b: [buyOffer('b', 20, 1, { set: 'c21' })] }, 3);
+  const plan = planCard(evs, 3, 'c21', 'mix', 'exact');
+  const t = buyTotals([plan, { missing: 1, taken: [] }], ['a', 'b']);
+  assert.deepEqual(plain(t), { cost: 80, copies: 3, missing: 1, byShop: { a: { cost: 60, copies: 2 }, b: { cost: 20, copies: 1 } } });
+  const items = shopItems([{ name: 'Sol Ring', plan }], 'a');
+  assert.deepEqual(plain(items), [{ id: 'a-30-c21', qty: 2, priceCzk: 30, name: 'Sol Ring', set: 'c21', label: 'NM EN' }]);
+  assert.deepEqual(plain(shopItems([{ name: 'Sol Ring', plan }], 'nobody')), []);
+});
+
+test('shopList: copyable text with the total', () => {
+  const text = shopList([
+    { id: 'x', qty: 2, priceCzk: 30, name: 'Sol Ring', set: 'c21', label: 'NM EN' },
+    { id: 'y', qty: 1, priceCzk: 99.4, name: 'Mana Crypt', set: '', label: 'NM EN foil' },
+  ]);
+  assert.equal(text, '2x Sol Ring [C21] NM EN · 30 Kč\n1x Mana Crypt NM EN foil · 99 Kč\nTotal: 159 Kč');
 });

@@ -46,3 +46,16 @@ Adapters must keep these ids on each copy (`productUid` / `articleId`).
   answers 201 with the cart items; `GET .../own-cart-items/` then shows them (session cookie). The API host is
   `najada.games` (the `www.` host 404s). `POST .../own-cart-items/empty/` empties the cart (204).
 - Still open: whether Firefox sends the `sessionid` cookie on an *extension* request (needs a Firefox run).
+
+## Status (branch `feature/buy-cards`)
+
+Built: adapters keep `itemId`; `planCard` / `buyTotals` / `shopItems` / `shopList` in `src/logic.js`;
+`fillCart` + `crBasketSync` in `src/background.js`; `src/cr-basket.js` on cernyrytir.cz; **Buy…** review view and
+result view in `src/content.js`. Price rises and clamped quantities are read from the shops' own cart answers
+(no re-check of the whole deck needed); failures give the copyable list.
+
+Not verified yet — needs a Firefox run with a real add (the tests stub the shops):
+- Najáda: the `sessionid` cookie on an extension request (cart visible in the user's tab?).
+- Černý rytíř: that the page adopts the basket id (`cr-basket.js` sets it and reloads once).
+- Najáda logged-in customers: their cart follows a token in the page, not the cookie, so items may land in an
+  anonymous cart; use *Copy list* then.

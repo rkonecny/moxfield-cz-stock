@@ -573,6 +573,38 @@ async function run(a, m) {
   await clickText('label', 'Skip basic lands');
   check((await panel()).rows.length === nRows, 'ticking it again hides them');
 
+  // Buy view: review only. Nothing is added to any cart (that would change the shops' state).
+  const buyState = () => m.js(`const r = document.getElementById('mcz-stock-host').shadowRoot;
+    const v = r.querySelector('.buy');
+    if (!v) return null;
+    const body = v.querySelector('.body');
+    return { rows: [...v.querySelectorAll('tbody tr')].map((tr) => [...tr.children].map((c) => c.textContent.trim())),
+      footer: v.querySelector('footer').textContent, modes: [...v.querySelectorAll('.seg button')].map((b) => b.textContent),
+      on: [...v.querySelectorAll('.seg button.on')].map((b) => b.textContent),
+      listHidden: getComputedStyle(r.querySelector('.panel > .body')).display === 'none',
+      scrollOver: body.scrollWidth - body.clientWidth };`);
+  await clickText('footer button', 'Buy');
+  await sleep(300);
+  let buy = await buyState();
+  console.log('  buy:', fmt({ modes: buy && buy.modes, rows: buy && buy.rows.length, footer: buy && buy.footer.slice(0, 160) }));
+  check(buy && buy.listHidden && buy.rows.length > 10, 'Buy… opens the review view in place of the list, one row per card');
+  check(buy && fmt(buy.on) === fmt(['Cheapest mix']), 'the review starts on the cheapest mix');
+  check(buy && /Total: \d+ copies/.test(buy.footer) && buy.scrollOver <= 1, 'the review shows totals and fits the panel');
+  await clickText('.buy .seg button', 'All Černý rytíř');
+  await sleep(200);
+  const crOnly = await buyState();
+  check(crOnly && crOnly.rows.every((r) => !/Najáda/.test(r[1]) || !r[1].includes('· Najáda')), 'All from Černý rytíř takes no copy from Najáda');
+  await clickText('.buy .seg button', 'Cheapest mix');
+  if (a.screenshot) {
+    await m.js(`for (const e of document.querySelectorAll('body *')) {
+                  if (/You control your privacy/.test(e.textContent) && e.children.length &&
+                      getComputedStyle(e).position === 'fixed') e.style.display = 'none'; }`);
+  }
+  await screenshot('-buy.png');
+  await clickText('.buy footer button', 'Back');
+  await sleep(200);
+  check(!(await buyState()) && (await panel()).rows.length === nRows, 'Back to list returns to the list');
+
   await screenshot('');
   console.log('RESULT:', fails.length ? `FAIL (${fails.length})` : 'OK');
   return fails.length ? 1 : 0;

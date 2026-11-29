@@ -47,6 +47,15 @@
         "src/content.js"
       ],
       "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://cernyrytir.cz/*"
+      ],
+      "js": [
+        "src/cr-basket.js"
+      ],
+      "run_at": "document_start"
     }
   ],
   "permissions": [
@@ -54,6 +63,7 @@
     "declarativeNetRequestWithHostAccess"
   ],
   "host_permissions": [
+    "https://cernyrytir.cz/*",
     "https://eshop-api.cernyrytir.eu/*",
     "https://najada.games/*"
   ],

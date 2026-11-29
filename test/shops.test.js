@@ -14,7 +14,7 @@ function adapters(handler) {
 // ---------- Najáda ----------
 
 const article = (more = {}) => ({
-  condition: 'NM', language_code: 'EN', effective_price_czk: 25, total_availability: 3, per_user_limit: 12,
+  id: 'art-1', condition: 'NM', language_code: 'EN', effective_price_czk: 25, total_availability: 3, per_user_limit: 12,
   additional_properties: { is_foil: false }, ...more,
 });
 const najadaCard = (name, articles, code = 'M10') =>
@@ -29,9 +29,9 @@ test('Najáda: keeps in-stock copies of the card, in the common shape', async ()
   ] } }));
   const out = await najada.search('Lightning Bolt');
   assert.deepEqual(plain(out), [
-    { shop: 'najada', name: 'Lightning Bolt', set: 'm10', image: 'https://cards.scryfall.io/normal/front/a/b/ab.jpg', foil: false, condition: 'NM', language: 'EN', priceCzk: 25, available: 3 },
+    { shop: 'najada', itemId: 'art-1', name: 'Lightning Bolt', set: 'm10', image: 'https://cards.scryfall.io/normal/front/a/b/ab.jpg', foil: false, condition: 'NM', language: 'EN', priceCzk: 25, available: 3 },
     // the copy's own photo wins over the card's image
-    { shop: 'najada', name: 'Lightning Bolt (Retro Frame)', set: '2x2', image: 'https://najada.example/photo.webp', foil: true, condition: 'EX', language: 'DE', priceCzk: 60, available: 3 },
+    { shop: 'najada', itemId: 'art-1', name: 'Lightning Bolt (Retro Frame)', set: '2x2', image: 'https://najada.example/photo.webp', foil: true, condition: 'EX', language: 'DE', priceCzk: 60, available: 3 },
   ]);
   const url = new URL(calls[0].url);
   assert.equal(url.searchParams.get('q'), 'Lightning Bolt');
@@ -88,7 +88,7 @@ test('Najáda: search link for the shop site', () => {
 
 const ID = 'e3285e6b-3e79-4d7c-bf96-d920f973b122';
 const IMG = 'https://cards.scryfall.io/normal/front/e/3/' + ID + '.jpg';
-const variant = (more = {}) => ({ availEshopQty: 2, condition: 'NM', language: 'EN', priceSell: 40, priceSellDiscounted: null, ...more });
+const variant = (more = {}) => ({ productUid: 'prod-1', availEshopQty: 2, condition: 'NM', language: 'EN', priceSell: 40, priceSellDiscounted: null, ...more });
 const rytirCard = (name, variants, more = {}) => ({
   name, calculatedName: name, scryfallUri: 'https://scryfall.com/card/m10/146/lightning-bolt?utm_source=api',
   scryfallId: ID, eshopCardId: { internalCardsFoil: 'REGULAR' }, internalCards: variants, ...more,
@@ -101,11 +101,11 @@ test('Černý rytíř: keeps in-stock copies of the card, in the common shape', 
     rytirCard('Lightning Helix', [variant()]),
   ] } }));
   assert.deepEqual(plain(await cernyrytir.search('Lightning Bolt')), [
-    { shop: 'cernyrytir', name: 'Lightning Bolt', set: 'm10', scryfallId: ID, image: IMG, foil: false, condition: 'NM', language: 'EN', priceCzk: 40, available: 2 },
+    { shop: 'cernyrytir', itemId: 'prod-1', name: 'Lightning Bolt', set: 'm10', scryfallId: ID, image: IMG, foil: false, condition: 'NM', language: 'EN', priceCzk: 40, available: 2 },
     // the discounted price wins
-    { shop: 'cernyrytir', name: 'Lightning Bolt', set: 'm10', scryfallId: ID, image: IMG, foil: false, condition: 'LP', language: 'EN', priceCzk: 30, available: 2 },
+    { shop: 'cernyrytir', itemId: 'prod-1', name: 'Lightning Bolt', set: 'm10', scryfallId: ID, image: IMG, foil: false, condition: 'LP', language: 'EN', priceCzk: 30, available: 2 },
     // etched counts as foil; no Scryfall link -> no set
-    { shop: 'cernyrytir', name: 'Lightning Bolt', set: '', scryfallId: ID, image: IMG, foil: true, condition: 'NM', language: 'DE', priceCzk: 40, available: 2 },
+    { shop: 'cernyrytir', itemId: 'prod-1', name: 'Lightning Bolt', set: '', scryfallId: ID, image: IMG, foil: true, condition: 'NM', language: 'DE', priceCzk: 40, available: 2 },
   ]);
 });
 
@@ -138,4 +138,72 @@ test('scryfallImage: the front image URL of a printing, nothing for a bad id', (
   assert.equal(scryfallImage(''), '');
   assert.equal(scryfallImage(undefined), '');
   assert.equal(scryfallImage('../../evil'), '');
+});
+
+// ---------- carts ----------
+
+const jsonBody = (call) => JSON.parse(call.init.body);
+
+test('Černý rytíř addToCart: inserts each item into the basket, reports the quantity and price the shop gives', async () => {
+  const { cernyrytir, calls } = adapters((url, init) => {
+    const b = JSON.parse(init.body);
+    const stock = b.productUid === 'p-low' ? 1 : 9;
+    return { json: { status: 'OK', basketItemOperationResult: { actualQuantity: Math.min(b.quantity, stock) },
+      basketRecord: { itemList: [{ productUid: b.productUid, quantity: Math.min(b.quantity, stock), unitPrice: b.productUid === 'p-up' ? 55 : 40 }] } } };
+  });
+  const out = await cernyrytir.addToCart([{ id: 'p-ok', qty: 2 }, { id: 'p-low', qty: 3 }, { id: 'p-up', qty: 1 }], 'basket-uid');
+  assert.deepEqual(plain(out), [
+    { id: 'p-ok', qty: 2, added: 2, priceCzk: 40 },
+    { id: 'p-low', qty: 3, added: 1, priceCzk: 40 },
+    { id: 'p-up', qty: 1, added: 1, priceCzk: 55 },
+  ]);
+  assert.equal(calls.length, 3);
+  assert.match(calls[0].url, /\/api\/public\/basket\/item\/insert/);
+  assert.deepEqual(jsonBody(calls[0]), { basketUid: 'basket-uid', basketType: 'STANDARD', productUid: 'p-ok', quantity: 2, eshopLang: 'CZ' });
+});
+
+test('Černý rytíř addToCart: a failed item is reported, the others still go in', async () => {
+  const { cernyrytir } = adapters((url, init) => {
+    const b = JSON.parse(init.body);
+    if (b.productUid === 'bad') return { status: 500, json: {} };
+    return { json: { status: 'OK', basketRecord: { itemList: [{ productUid: b.productUid, quantity: b.quantity, unitPrice: 10 }] } } };
+  });
+  const out = plain(await cernyrytir.addToCart([{ id: 'bad', qty: 1 }, { id: 'good', qty: 1 }], 'u'));
+  assert.equal(out[0].added, 0);
+  assert.match(out[0].error, /HTTP 500/);
+  assert.equal(out[1].added, 1);
+});
+
+test('Najáda addToCart: one bulk request, reads quantity and price back from the cart', async () => {
+  const { najada, calls } = adapters((url, init) => {
+    if (init.method !== 'POST') return { json: { items: [] } };
+    return { status: 201, json: { items: [
+      { article: { id: 'a1' }, count: 2, effective_unit_price_czk: '30.00' },
+      { article: { id: 'a2' }, count: 1, effective_unit_price_czk: '99.00' },
+    ] } };
+  });
+  const out = await najada.addToCart([{ id: 'a1', qty: 2 }, { id: 'a2', qty: 1 }]);
+  assert.deepEqual(plain(out), [
+    { id: 'a1', qty: 2, added: 2, priceCzk: 30 },
+    { id: 'a2', qty: 1, added: 1, priceCzk: 99 },
+  ]);
+  const posts = calls.filter((c) => c.init.method === 'POST');
+  assert.equal(posts.length, 1);
+  assert.match(posts[0].url, /najada\.games\/api\/v1\/najada2\/own-cart-items\/bulk\/$/);
+  assert.deepEqual(plain(jsonBody(posts[0])), [{ article: 'a1', count: 2 }, { article: 'a2', count: 1 }]);
+  assert.equal(posts[0].init.credentials, 'include');
+});
+
+test('Najáda addToCart: when the bulk request is refused, items are added one by one to find the bad one', async () => {
+  const { najada, calls } = adapters((url, init) => {
+    if (init.method !== 'POST') return { json: { items: [] } };
+    const body = JSON.parse(init.body);
+    if (body.length > 1 || body[0].article === 'gone') return { status: 400, json: {} };
+    return { status: 201, json: { items: [{ article: { id: body[0].article }, count: body[0].count, effective_unit_price_czk: '5' }] } };
+  });
+  const out = plain(await najada.addToCart([{ id: 'ok', qty: 1 }, { id: 'gone', qty: 1 }]));
+  assert.equal(out[0].added, 1);
+  assert.equal(out[1].added, 0);
+  assert.match(out[1].error, /HTTP 400/);
+  assert.equal(calls.filter((c) => c.init.method === 'POST').length, 3);
 });

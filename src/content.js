@@ -176,6 +176,31 @@
     .muted { color: #999; }
     footer { padding: 8px 12px; border-top: 1px solid #333; color: #bbb; display: grid; gap: 2px; }
     footer b { color: #eee; font-weight: 600; }
+    /* Buy view: replaces the list while open. */
+    .panel.buying > .settings, .panel.buying > .body, .panel.buying > footer { display: none; }
+    .buy { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
+    .buy .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 8px 12px;
+      border-bottom: 1px solid #333; background: #232429; color: #ccc; }
+    .buy .seg { display: inline-flex; gap: 1px; }
+    .buy .seg button { border-radius: 0; } .buy .seg button:first-child { border-radius: 4px 0 0 4px; }
+    .buy .seg button:last-child { border-radius: 0 4px 4px 0; }
+    .buy button.on { background: #4a5bd1; color: #fff; }
+    .buy button.go { background: #2e7d4a; color: #fff; font-weight: 600; padding: 6px 14px; }
+    .buy button.go:hover { background: #38985a; } .buy button.go:disabled { background: #333; }
+    .buy button.mini { padding: 0 6px; font-size: 12px; }
+    .buy td.r { text-align: right; white-space: nowrap; }
+    .buy tr.miss td { opacity: .6; }
+    .buy .pick { font-size: 12px; color: #bbb; }
+    .buy .note { font-size: 12px; margin-top: 2px; }
+    .buy .over select { outline: 1px solid #f0b24a; }
+    .buy footer { display: grid; }
+    .buy .acts { display: flex; gap: 8px; align-items: center; margin-top: 4px; flex-wrap: wrap; }
+    .buy .acts .sp { flex: 1 1 auto; }
+    .buy .shop { padding: 8px 12px; border-bottom: 1px solid #2c2d33; }
+    .buy .shop h4 { margin: 0 0 4px; font-size: 13px; }
+    .buy .shop ul { margin: 4px 0; padding-left: 18px; }
+    .buy a.linkbtn { background: #333; padding: 4px 9px; border-radius: 4px; display: inline-block; }
+    .buy a.linkbtn:hover { background: #444; text-decoration: none; }
     /* Hover preview of a shop's printing: over Moxfield's own card image, or beside the panel. */
     .preview { position: fixed; z-index: 2147483647; pointer-events: none; display: flex; flex-direction: column;
       gap: 4px; }
@@ -839,6 +864,12 @@
       lines.unshift(el('div', { class: 'some' },
         `Stopped: ${checked} of ${pairs} lookups done — totals cover only what was checked (? = not checked). Click ↻ to continue.`));
     }
+    if (s.checked && !s.stoppedAt && mixHave > 0) {
+      lines.push(el('div', {}, el('button', {
+        class: 'buyBtn', title: 'Review what to buy where, then put it into the shops\' carts',
+        onclick: openBuy,
+      }, 'Buy…')));
+    }
     s.footer.replaceChildren(...lines);
   }
 
@@ -862,6 +893,190 @@
     for (const r of state.rows) renderRow(r);
     renderFooter();
     if (unchecked.length && !state.running && state.checked) fetchAll(false, unchecked);
+  }
+
+  // ---------- buying: review the plan, then fill the shops' carts (you check out in the shops) ----------
+
+  const SHOP_LABEL = Object.fromEntries(SHOPS.map((sh) => [sh.id, sh.label]));
+  const MODES = [['mix', 'Cheapest mix'], ...SHOPS.map((sh) => [sh.id, 'All ' + sh.label])];
+
+  function openBuy() {
+    const s = state;
+    if (!s || s.buy || !s.checked || s.running) return;
+    hidePreview();
+    s.buy = { mode: 'mix', copyMode: 'exact', choice: new Map(), copy: new Map(), phase: 'review', results: null };
+    s.buyView = el('div', { class: 'buy' });
+    s.panel.classList.add('buying');
+    s.panel.append(s.buyView);
+    renderBuy();
+  }
+
+  function closeBuy() {
+    const s = state;
+    if (!s || !s.buy) return;
+    hidePreview();
+    s.buyView.remove();
+    s.buy = s.buyView = null;
+    s.panel.classList.remove('buying');
+    render();
+  }
+
+  // One plan per card still to buy, with the current shortcuts and per-card overrides.
+  function buyPlans() {
+    const b = state.buy;
+    return state.rows.filter(active).map((row) => {
+      const name = row.c.name, want = need(row.c);
+      const choice = b.choice.get(name) || b.mode, copy = b.copy.get(name) || b.copyMode;
+      return { row, name, want, plan: planCard(row.ev || {}, want, row.c.set, choice, copy) };
+    });
+  }
+
+  const pickText = (taken) => taken.map(({ o, n }) =>
+    `${n}× ${czk(o.priceCzk)} ${o.condition}${o.foil ? ' foil' : ''} ${(o.set || '').toUpperCase()} · ${SHOP_LABEL[o.shop]}`).join(', ');
+
+  function renderBuy() {
+    const s = state, b = s && s.buy;
+    if (!b) return;
+    const keep = s.buyView.querySelector('.body') ? s.buyView.querySelector('.body').scrollTop : 0;
+    if (b.phase === 'review') renderBuyReview(keep);
+    else renderBuyResult();
+  }
+
+  function renderBuyReview(keep) {
+    const s = state, b = s.buy;
+    const plans = buyPlans();
+    const totals = buyTotals(plans.map((p) => p.plan), SHOPS.map((sh) => sh.id));
+    const setMode = (m) => { b.mode = m; b.choice.clear(); renderBuy(); };
+
+    const bar = el('div', { class: 'bar' },
+      el('b', {}, 'Buy where?'),
+      el('span', { class: 'seg' }, ...MODES.map(([m, t]) => el('button', {
+        class: b.mode === m ? 'on' : '', onclick: () => setMode(m),
+        title: m === 'mix' ? 'Each card from whichever shop is cheaper' : 'Every card from this shop; cards it lacks stay missing',
+      }, t))),
+      el('label', { title: 'Which copy to take when a card is available in several printings' }, 'Copy: ',
+        el('select', { onchange: (e) => { b.copyMode = e.target.value; b.copy.clear(); renderBuy(); } },
+          el('option', { value: 'exact', selected: b.copyMode === 'exact' }, 'Deck\'s printing first'),
+          el('option', { value: 'cheapest', selected: b.copyMode === 'cheapest' }, 'Always the cheapest'))));
+
+    const tbody = el('tbody');
+    for (const { row, name, want, plan } of plans) {
+      const over = (b.choice.get(name) || b.mode) !== b.mode;
+      const select = el('select', { onchange: (e) => {
+        if (e.target.value === b.mode) b.choice.delete(name); else b.choice.set(name, e.target.value);
+        renderBuy();
+      } }, ...MODES.map(([m, t]) => el('option', { value: m, selected: plan.choice === m }, m === 'mix' ? 'Cheapest' : t.replace('All ', ''))));
+      const notes = [];
+      if (plan.missing > 0) {
+        const where = SHOPS.filter((sh) => plan.choice !== sh.id && row.ev && row.ev[sh.id] && row.ev[sh.id].have > plan.have)
+          .map((sh) => sh.label);
+        notes.push(el('div', { class: 'note some' }, `⚠ ${plan.have ? `only ${plan.have} of ${want}` : 'not available'} here` +
+          (where.length ? ` — more at ${where.join(', ')}` : '')));
+      }
+      if (plan.hasExact && plan.copy === 'exact' && plan.exactCost > plan.cheapestCost) {
+        notes.push(el('div', { class: 'note' }, `Cheaper copy exists (−${czk(plan.exactCost - plan.cheapestCost)}) `,
+          el('button', { class: 'mini', onclick: () => { b.copy.set(name, 'cheapest'); renderBuy(); } }, 'Use it')));
+      } else if (plan.hasExact && plan.copy === 'cheapest' && plan.exactCost > plan.cheapestCost) {
+        notes.push(el('div', { class: 'note muted' }, `Cheapest copy (deck's printing: +${czk(plan.exactCost - plan.cheapestCost)}) `,
+          el('button', { class: 'mini', onclick: () => { b.copy.set(name, 'exact'); renderBuy(); } }, 'Use deck\'s')));
+      }
+      const tr = el('tr', { class: plan.have ? '' : 'miss' },
+        el('td', { class: 'q' }, String(want)),
+        el('td', { onmouseenter: () => previewDeckCard(row.c), onmouseleave: hidePreview }, name,
+          el('div', { class: 'pick' }, plan.have ? pickText(plan.taken) : ''), ...notes),
+        el('td', { class: over ? 'over' : '' }, select),
+        el('td', { class: 'r' }, plan.have ? czk(plan.cost) : '—'));
+      tbody.append(tr);
+    }
+    const body = el('div', { class: 'body' }, el('table', {},
+      el('thead', {}, el('tr', {}, el('th', {}, '#'), el('th', {}, 'Card'), el('th', {}, 'Shop'), el('th', {}, 'Price'))), tbody));
+
+    const perShop = SHOPS.map((sh) => `${sh.label} ${totals.byShop[sh.id].copies} × · ${czk(totals.byShop[sh.id].cost)}`).join('  |  ');
+    const go = el('button', { class: 'go', disabled: totals.copies === 0, onclick: () => fillCarts(plans),
+      title: 'Adds these copies to the shops\' carts. You check out in the shops.' }, 'Add to shop carts');
+    const footer = el('footer', {},
+      el('div', {}, perShop),
+      el('div', { class: 'acts' },
+        el('span', {}, el('b', {}, 'Total: '), `${totals.copies} copies · ${czk(totals.cost)}`,
+          el('span', { class: 'muted' }, ' + shipping'),
+          totals.missing > 0 ? el('span', { class: 'some' }, ` · ⚠ ${totals.missing} not covered`) : ''),
+        el('span', { class: 'sp' }), el('button', { onclick: closeBuy }, 'Back'), go));
+    s.buyView.replaceChildren(bar, body, footer);
+    body.scrollTop = keep;
+  }
+
+  // Put the plan into the shops' carts (one shop failing doesn't stop the other), then show what happened.
+  async function fillCarts(plans) {
+    const s = state, b = s.buy;
+    b.phase = 'filling';
+    s.buyView.replaceChildren(el('p', { class: 'muted', style: 'padding:10px' }, 'Adding to the shops\' carts…'));
+    const named = plans.map((p) => ({ name: p.name, plan: p.plan }));
+    b.results = [];
+    for (const shop of SHOPS) {
+      const items = shopItems(named, shop.id);
+      if (!items.length) continue;
+      const sendable = items.filter((i) => i.id);
+      // Several lines can name one shop item (the same card taken twice): one request line each.
+      const merged = [...sendable.reduce((m, i) => m.set(i.id, m.has(i.id) ? { ...m.get(i.id), qty: m.get(i.id).qty + i.qty } : { ...i }), new Map()).values()];
+      let res = { ok: true, results: [], cartUrl: '' };
+      if (merged.length) {
+        try {
+          res = await browser.runtime.sendMessage({ type: 'fillCart', shop: shop.id,
+            items: merged.map((i) => ({ id: i.id, qty: i.qty, priceCzk: i.priceCzk })) });
+        } catch (e) { res = { ok: false, error: String((e && e.message) || e) }; }
+        if (!res) res = { ok: false, error: 'No answer from the extension' };
+      }
+      b.results.push({ shop, items, merged, res });
+    }
+    if (state !== s || s.buy !== b) return;
+    b.phase = 'done';
+    renderBuy();
+  }
+
+  // One shop's outcome -> { added, problems: [text], failed } using what the shop answered per item.
+  function judge(r) {
+    const byId = new Map((r.res.results || []).map((x) => [x.id, x]));
+    let added = 0;
+    const problems = [];
+    for (const i of r.items) {
+      if (!i.id) { problems.push(`${i.qty}× ${i.name}: no shop id for this copy (use Refresh in the panel, then try again)`); continue; }
+      if (!r.res.ok) continue;
+      const x = byId.get(i.id);
+      if (!x || x.error) { problems.push(`${i.qty}× ${i.name}: not added${x && x.error ? ' (' + x.error + ')' : ''}`); continue; }
+      added += Math.min(x.added, i.qty);
+      if (x.added < i.qty) problems.push(`${i.name}: ${x.added} of ${i.qty} added (the shop has fewer now)`);
+      if (x.priceCzk > i.priceCzk + 0.5) problems.push(`${i.name}: price rose from ${czk(i.priceCzk)} to ${czk(x.priceCzk)}`);
+    }
+    return { added, problems };
+  }
+
+  function renderBuyResult() {
+    const s = state, b = s.buy;
+    const blocks = b.results.map((r) => {
+      const { added, problems } = judge(r);
+      const total = r.items.reduce((n, i) => n + i.qty, 0);
+      const failed = !r.res.ok;
+      const copy = el('button', { onclick: (e) => {
+        navigator.clipboard.writeText(shopList(r.items)).then(
+          () => { e.target.textContent = 'Copied'; }, () => { e.target.textContent = 'Copy failed'; });
+      }, title: 'Copy this shop\'s part of the plan as text' }, 'Copy list');
+      const open = r.res.cartUrl && !failed
+        ? el('a', { class: 'linkbtn', href: r.res.cartUrl, target: '_blank', rel: 'noopener' }, 'Open cart')
+        : null;
+      return el('div', { class: 'shop' },
+        el('h4', {}, r.shop.label + ' — ',
+          failed ? el('span', { class: 'err' }, 'could not fill the cart')
+            : el('span', { class: problems.length ? 'some' : 'ok' }, `${added} of ${total} copies in the cart`)),
+        failed ? el('div', { class: 'err' }, r.res.error + '. Use the list below to add them yourself.') : '',
+        problems.length ? el('ul', {}, ...problems.map((t) => el('li', { class: 'some' }, t))) : '',
+        el('div', { class: 'acts' }, open, copy));
+    });
+    if (!blocks.length) blocks.push(el('p', { class: 'muted', style: 'padding:10px' }, 'Nothing to add.'));
+    s.buyView.replaceChildren(
+      el('div', { class: 'body' }, ...blocks,
+        el('p', { class: 'muted', style: 'padding:8px 12px' },
+          'Nothing is bought yet: check the carts and pay in the shops. If a cart looks empty, reload the shop page.')),
+      el('footer', {}, el('div', { class: 'acts' }, el('button', { onclick: closeBuy }, 'Back'))));
   }
 
   loadPrefs().then(sync);
