@@ -14,11 +14,16 @@ On a Moxfield deck page, on request, show for each card whether it is in stock
    | 4 | Lightning Bolt | **12 Kč** · 7 ks ✔ | **49 Kč** · 18 ks ✔ |
    | 1 | Ragavan | — | **1 290 Kč** · 1 ks ⚠ (need 1, have 1) |
 
-   - Cell = cheapest in-stock copy that matches the filters, plus how many are available across all matching copies.
+   - Cell = cheapest in-stock copy that matches the filters, plus how many are available across all matching
+     copies. Setting "Price for all copies" (off by default): for cards needing several copies, show what they
+     cost together instead, taking pricier copies once the cheap ones run out. The cell may wrap between price
+     and stock, so the table fits the panel instead of scrolling sideways.
    - ✔ enough copies for the deck's quantity, ⚠ some but not enough, — none.
    - A ⌖ marks when the *exact printing* from the deck (same set) is available (not ★ — that reads as "foil").
    - Clicking a cell opens that shop's search for the card in a new tab.
-4. Footer totals: "Černý rytíř: 61/75 cards, 1 840 Kč · Najáda: 70/75, 2 310 Kč".
+4. Footer totals: "Černý rytíř: 61/75 cards, 1 840 Kč · Najáda: 70/75, 2 310 Kč", plus "Cheapest mix: 73/75 cards ·
+   1 950 Kč (Černý rytíř 900 Kč + Najáda 1 050 Kč)": per card the cheapest copies at either shop, shipping ignored.
+   "Checked N min ago" = when the oldest result on screen was fetched; it updates while the panel is open.
 5. Panel filters (remembered): boards (main + commander + sideboard by default, maybeboard off),
    conditions (**Near Mint only** by default; checkbox "Include worse conditions" adds
    LP/PL on Černý rytíř and EX/GD/… on Najáda), foil (**foil + non-foil** by default, cheapest wins;
@@ -74,7 +79,8 @@ moxfield.com tab                         extension background script
 - Search is fuzzy (`q=Lightning Bolt` also returns "Emeritus of Conflict // Lightning Bolt") → filter by exact name.
 - Stock = `total_availability`. It is the number Najáda's own site shows in brackets next to the price
   (e.g. Arcane Signet (Dwarvish), HOC: site "(4)", total 4). `immediate_availability` was 0 on all 215
-  in-stock copies checked on 2026-11-26, so it is ignored.
+  in-stock copies checked on 2026-11-26, so it is ignored. Each copy also has `per_user_limit` (8 or 12 seen
+  on 2026-11-29): the most one customer may order, so stock is capped at it.
 
 ## Project layout
 

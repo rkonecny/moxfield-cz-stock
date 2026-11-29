@@ -46,7 +46,8 @@ const najada = {
             condition: a.condition, // NM | EX | GD | LP | PL | HP
             language: a.language_code,
             priceCzk: a.effective_price_czk,
-            available: a.total_availability,
+            // Najáda caps how many copies of an article one customer may order.
+            available: a.per_user_limit > 0 ? Math.min(a.total_availability, a.per_user_limit) : a.total_availability,
           });
         }
       }

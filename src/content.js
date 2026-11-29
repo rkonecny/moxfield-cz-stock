@@ -20,6 +20,7 @@
     skipOwned: false,       // true = subtract the copies in your Moxfield collection
     freeCopiesOnly: false,  // true = copies assigned to other decks don't count as owned
     docked: false,          // true = panel sits beside the page instead of over it
+    totalPrice: false,      // true = cells show what all the copies still needed cost, not one copy
   };
 
   let host = null, root = null;
@@ -190,7 +191,9 @@
     th, td { text-align: left; padding: 4px 10px; border-bottom: 1px solid #2c2d33; vertical-align: top; }
     th { position: sticky; top: 0; background: #26272d; font-weight: 600; }
     td.q { width: 2.5em; text-align: right; color: #aaa; }
-    td.s { white-space: nowrap; }
+    /* A price cell may wrap between the price and the stock (never inside either), so the table fits
+       the panel instead of scrolling sideways. */
+    td.s .nw { white-space: nowrap; }
     tr.owned td { opacity: .45; }
     .settings label.off { opacity: .5; cursor: default; }
     a { color: inherit; text-decoration: none; }
@@ -450,27 +453,40 @@
     return true;
   }
 
-  // Cheapest copies first until the copies still needed are covered -> { have, cost, cheapest, exact, fit }
-  function evaluate(offers, card) {
-    const fit = offers.filter(fits).sort((a, b) => a.priceCzk - b.priceCzk);
-    const want = need(card);
+  const byPrice = (a, b) => a.priceCzk - b.priceCzk;
+
+  // Take the cheapest copies first until `want` are covered (offers sorted by price).
+  // -> { have, cost, taken: [{ o, n }] }
+  function fill(offers, want) {
     let left = want, cost = 0;
-    for (const o of fit) {
+    const taken = [];
+    for (const o of offers) {
       if (left <= 0) break;
-      const take = Math.min(left, o.available);
-      cost += take * o.priceCzk;
-      left -= take;
+      const n = Math.min(left, o.available);
+      if (n <= 0) continue;
+      taken.push({ o, n });
+      cost += n * o.priceCzk;
+      left -= n;
     }
+    return { have: want - left, cost, taken };
+  }
+
+  // One shop's offers for a card -> { fit, want, have, cost, taken, available, cheapest, exact }
+  function evaluate(offers, card) {
+    const fit = offers.filter(fits).sort(byPrice);
+    const want = need(card);
     return {
       fit,
       want,
-      have: want - left,
+      ...fill(fit, want),
       available: fit.reduce((s, o) => s + o.available, 0),
-      cost,
       cheapest: fit.length ? fit[0].priceCzk : null,
       exact: !!card.set && fit.some((o) => o.set === card.set),
     };
   }
+
+  // "2× 30 Kč + 1× 45 Kč"
+  const takenLine = (taken) => taken.map(({ o, n }) => `${n}× ${czk(o.priceCzk)}`).join(' + ');
 
   function offerLine(o) {
     return `${czk(o.priceCzk)}  ${o.condition} ${o.language}${o.foil ? ' foil' : ''}  ${(o.set || '').toUpperCase()}  ×${o.available}  ${o.name}`;
@@ -566,6 +582,8 @@
       checkbox('otherLanguages', 'Include non-English'),
       foil,
       checkbox('skipBasics', 'Skip basic lands'),
+      checkbox('totalPrice', 'Price for all copies',
+        'For cards with several copies, show what all the copies you need cost (cheapest first), not one copy'),
       checkbox('skipOwned', 'Skip cards I own', OWNED_TITLE),
       checkbox('freeCopiesOnly', 'Not copies in my other decks'));
     const settingsBtn = iconButton('settings', 'Settings', () => {
@@ -580,7 +598,7 @@
     root.append(panel);
     state = { deckId, panel, body, footer, title, refresh, dockBtn, settingsBtn,
       ownedLabels: [...settings.querySelectorAll('label')].slice(-2),
-      rows: [], running: false, checkedAt: null };
+      rows: [], running: false, checked: false };
     markSettings();
     applyDock();
 
@@ -635,7 +653,6 @@
     // Per shop, the rows still without a result from that shop.
     const queues = SHOPS.map((shop) => rows.filter((r) => !r.res[shop.id]));
     s.progress = { done: 0, total: queues.reduce((n, q) => n + q.length, 0) };
-    const firstFetch = s.checkedAt;
     render();
     try {
       // One queue per shop, each with shop.parallel workers, so a slow shop doesn't hold up the other.
@@ -646,6 +663,7 @@
           for (let row; !s.cancelled && !s.stopped && (row = queue.shift());) {
             const res = await search(shop.id, row.c.name, !!force);
             if (s.cancelled) return;
+            if (!res.cachedAt) res.cachedAt = Date.now(); // errors: when we asked
             row.res[shop.id] = res;
             s.progress.done++;
             renderRow(row);
@@ -655,12 +673,7 @@
       }));
       if (s.cancelled) return;
       if (s.stopped) { s.stoppedAt = Date.now(); s.stoppedForce = !!force; }
-      // "checked N min ago" = age of the oldest result shown; results fetched just now count as now.
-      const times = rows.flatMap((r) => SHOPS.map((sh) => r.res[sh.id])).filter(Boolean)
-        .map((res) => (res.fromCache ? res.cachedAt : Date.now()));
-      // Only some rows (re-)checked: the others keep their age.
-      if (firstFetch && (only || resume)) times.push(firstFetch);
-      if (times.length) s.checkedAt = Math.min(...times);
+      s.checked = true;
     } finally {
       s.progress = null;
       s.running = false;
@@ -717,7 +730,7 @@
       }
       const ev = evaluate(res.offers, row.c);
       row.ev[shop.id] = ev;
-      const link = (text) => el('a', { href: res.url, target: '_blank', rel: 'noopener' }, text);
+      const link = (...kids) => el('a', { href: res.url, target: '_blank', rel: 'noopener' }, ...kids);
       if (!ev.fit.length) {
         cell.className = 's none';
         cell.replaceChildren(link('—'));
@@ -728,12 +741,21 @@
       }
       const enough = ev.have >= want;
       cell.className = 's ' + (enough ? 'ok' : 'some');
-      const kids = [link(`${czk(ev.cheapest)} · ${ev.available} ks ${enough ? '✔' : '⚠'}`)];
+      // One copy: its price. Several: what the copies to buy cost together (cheapest first).
+      // One copy's price, or (setting) what the copies to buy cost together, cheapest first.
+      const price = prefs.totalPrice && want > 1 ? `${ev.have}× = ${czk(ev.cost)}` : czk(ev.cheapest);
+      const nw = (text) => el('span', { class: 'nw' }, text);
+      const kids = [link(nw(price), ' ', nw(`· ${ev.available} ks ${enough ? '✔' : '⚠'}`))];
       if (ev.exact) {
-        kids.push(' ', el('span', { class: 'exact', title: `Exact printing from the deck (${row.c.set.toUpperCase()}) is available` }, '⌖'));
+        // No-break space: ⌖ never wraps onto a line of its own.
+        kids.push('\u00a0', el('span', { class: 'exact', title: `Exact printing from the deck (${row.c.set.toUpperCase()}) is available` }, '⌖'));
       }
       cell.replaceChildren(...kids);
-      cell.title = ev.fit.slice(0, 8).map(offerLine).join('\n') + (ev.fit.length > 8 ? `\n… ${ev.fit.length - 8} more` : '');
+      const buying = want > 1
+        ? `Buying ${ev.have}${enough ? '' : ` of ${want}`}: ${takenLine(ev.taken)} = ${czk(ev.cost)}\n\n`
+        : '';
+      cell.title = buying + ev.fit.slice(0, 8).map(offerLine).join('\n') +
+        (ev.fit.length > 8 ? `\n… ${ev.fit.length - 8} more` : '');
     });
   }
 
@@ -760,12 +782,25 @@
       return el('div', {}, el('b', {}, shop.label + ': '),
         `${have} / ${wanted} cards · ${czk(cost)}` + (errors ? ` · ${errors} errors` : ''));
     });
-    // Cards (copies) that neither shop can cover, taking each shop's best.
-    let neither = 0;
+    // Cheapest mix: per card, the cheapest copies from whichever shop has them (shipping not counted).
+    let mixHave = 0, mixCost = 0;
+    const mixByShop = Object.fromEntries(SHOPS.map((sh) => [sh.id, 0]));
     for (const r of rows) {
-      const best = Math.max(0, ...SHOPS.map((sh) => (r.ev && r.ev[sh.id] ? r.ev[sh.id].have : 0)));
-      neither += Math.max(0, need(r.c) - best);
+      const want = need(r.c);
+      if (!want || !r.ev) continue;
+      const offers = SHOPS.flatMap((sh) => (r.ev[sh.id] ? r.ev[sh.id].fit : [])).sort(byPrice);
+      const f = fill(offers, want);
+      mixHave += f.have;
+      mixCost += f.cost;
+      for (const { o, n } of f.taken) mixByShop[o.shop] += n * o.priceCzk;
     }
+    const split = SHOPS.filter((sh) => mixByShop[sh.id] > 0).map((sh) => `${sh.label} ${czk(mixByShop[sh.id])}`);
+    lines.push(el('div', { title: 'For every card, the cheapest copies at either shop. Shipping is not included.' },
+      el('b', {}, 'Cheapest mix: '),
+      `${mixHave} / ${wanted} cards · ${czk(mixCost)}` + (split.length > 1 ? ` (${split.join(' + ')})` : '')));
+    // Copies that neither shop can cover, even both together.
+    const neither = wanted - mixHave;
+    const checkedAt = oldestResult(rows.filter(active));
     let ownedNote = '';
     if (ownedActive()) {
       const owned = rows.reduce((n, r) => n + Math.min(r.c.owned, r.c.qty), 0);
@@ -773,7 +808,7 @@
     }
     lines.push(el('div', { class: 'muted' },
       `Not available at either shop: ${neither} card${neither === 1 ? '' : 's'}` + ownedNote +
-      (s.checkedAt ? ` · checked ${ago(s.checkedAt)}` : '')));
+      (checkedAt ? ` · checked ${ago(checkedAt)}` : '')));
     if (s.stoppedAt) {
       const pairs = rows.filter(active).length * SHOPS.length;
       const checked = rows.filter(active).reduce((n, r) => n + SHOPS.filter((sh) => r.res[sh.id]).length, 0);
@@ -784,8 +819,15 @@
   }
 
   function ago(t) {
-    const min = Math.round((Date.now() - t) / 60000);
+    const min = Math.floor((Date.now() - t) / 60000);
     return min < 1 ? 'just now' : `${min} min ago`;
+  }
+
+  // When the oldest result on screen was fetched from the shop (cached results keep their cache time).
+  function oldestResult(rows) {
+    let t = Infinity;
+    for (const r of rows) for (const sh of SHOPS) if (r.res[sh.id]) t = Math.min(t, r.res[sh.id].cachedAt);
+    return Number.isFinite(t) ? t : null;
   }
 
   function render() {
@@ -795,7 +837,7 @@
     const unchecked = state.rows.filter((r) => r.excluded && active(r) && !Object.keys(r.res).length);
     for (const r of state.rows) renderRow(r);
     renderFooter();
-    if (unchecked.length && !state.running && state.checkedAt) fetchAll(false, unchecked);
+    if (unchecked.length && !state.running && state.checked) fetchAll(false, unchecked);
   }
 
   loadPrefs().then(sync);
@@ -817,5 +859,7 @@
       if (docked) shiftFixed(docked);
       if (state && !state.panel.hidden) placeAboveBar();
     }
+    // Keep "checked N min ago" current.
+    if (tick % 60 === 0 && state && !state.panel.hidden && !state.running) renderFooter();
   }, 500);
 })();

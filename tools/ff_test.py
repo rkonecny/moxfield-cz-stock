@@ -258,6 +258,11 @@ def main():
         check(st['rows'] and not errors, 'all lookups succeeded (%d rows, %d with errors)' % (len(st['rows']), len(errors)))
         base = {sh: have(st, sh) for sh in ('Černý rytíř', 'Najáda')}
         check(all(v is not None for v in base.values()), 'footer totals for both shops: %s' % base)
+        mix = have(st, 'Cheapest mix')
+        mix_line = next((l for l in st['footer'].splitlines() if l.startswith('Cheapest mix:')), '')
+        print('  ' + mix_line)
+        check(mix is not None and mix >= max(v or 0 for v in base.values()),
+              'cheapest mix covers at least as many cards as the better shop (%s vs %s)' % (mix, base))
 
         check(not m.js(settings_js)['open'], 'settings are hidden when the panel opens')
         click_text('header button', 'Settings')
@@ -454,6 +459,28 @@ def main():
         added = [r[1] for r in st5['rows'] if r[1] not in {x[1] for x in st4['rows']}]
         check(len(st5['rows']) > n_rows and st5['done'] and not [r for r in st5['rows'] if 'error' in r],
               'unticking "Skip basic lands" checks the basics too (+%d rows: %s)' % (len(added), ', '.join(added)))
+        multi_names = {r[1] for r in st5['rows'] if r[0].isdigit() and int(r[0]) > 1}
+        overflow_js = """
+          // Measured on a narrow panel (480 px, e.g. a ~960 px window), where long cells would overflow.
+          const p = document.getElementById('mcz-stock-host').shadowRoot.querySelector('.panel');
+          const b = p.querySelector('.body'), w = p.style.width;
+          p.style.width = '480px';
+          const over = b.scrollWidth - b.clientWidth;
+          p.style.width = w;
+          return over;"""
+        check(multi_names and not [c for r in st5['rows'] if r[1] in multi_names for c in r[2:] if '×' in c],
+              'by default, cards with several copies show the price of one copy (%s)' % ', '.join(sorted(multi_names)))
+        check(m.js(overflow_js) <= 1, 'the table fits the panel without scrolling sideways')
+        click_text('label', 'Price for all copies')
+        time.sleep(0.3)
+        st6 = panel()
+        multi = [r for r in st6['rows'] if r[1] in multi_names]
+        print('  several copies:', multi[:3])
+        check(multi and all('×' in c or c == '—' for r in multi for c in r[2:]),
+              '"Price for all copies" shows what the copies cost together ("N× = …")')
+        over = m.js(overflow_js)
+        check(over <= 1, 'with "Price for all copies" the table still fits without scrolling sideways (%spx over)' % over)
+        click_text('label', 'Price for all copies')
         click_text('label', 'Skip basic lands')
         check(len(panel()['rows']) == n_rows, 'ticking it again hides them')
 
