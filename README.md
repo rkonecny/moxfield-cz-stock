@@ -19,7 +19,8 @@ stock — and for how much — at the Czech shops **[Černý rytíř](https://ce
 - **Buy** (green button, bottom right of the panel) opens a large dialog to plan the purchase: *cheapest mix*
   (default), *all from one shop*, or a shop per card; **+ / −** per card to buy more or fewer copies than the
   deck needs; the deck's printing is taken first, and a note says when a cheaper copy exists and by how much.
-  Hover a card or a copy to see that exact printing in the dialog. **Add to shop carts** puts the copies into
+  Hover a card or a copy to see that exact printing in the dialog, with every printing in stock listed below it;
+  click a copy line to choose another printing for it (marked ✎). **Add to shop carts** puts the copies into
   the shops' carts and reports per card what was added, reduced (the shop has fewer now) or got more expensive;
   each shop has *Open cart* and *Copy list*. The extension never pays: you check out in the shops.
 - Checks the commander(s), companion, main deck and sideboard (not the maybeboard).

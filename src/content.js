@@ -211,12 +211,26 @@
     .dlg .copy:hover { background: #2f3140; color: #fff; }
     .dlg .note { font-size: 12px; margin-top: 2px; }
     .dlg .over select { outline: 1px solid #f0b24a; }
-    .dlg .pv { flex: 0 0 280px; padding: 12px; border-left: 1px solid #333; background: #1a1b20; display: flex;
-      flex-direction: column; gap: 8px; align-items: stretch; }
-    .dlg .pv img { width: 100%; aspect-ratio: 488 / 680; object-fit: cover; border-radius: 4.75% / 3.4%; background: #111;
+    .dlg .pv { flex: 0 0 300px; padding: 12px; border-left: 1px solid #333; background: #1a1b20; display: flex;
+      flex-direction: column; gap: 8px; align-items: stretch; overflow-y: auto; }
+    .dlg .pv img { width: 220px; align-self: center; flex: 0 0 auto; aspect-ratio: 488 / 680; object-fit: cover; border-radius: 4.75% / 3.4%; background: #111;
       box-shadow: 0 4px 16px rgba(0,0,0,.6); }
     .dlg .pv img[hidden] { display: none; }
     .dlg .pv .cap { text-align: center; font-size: 12px; color: #ddd; }
+    .dlg .pv h5 { margin: 6px 0 0; font-size: 12px; color: #aaa; font-weight: 600; }
+    .opt { display: block; width: 100%; text-align: left; background: none; border-radius: 3px; padding: 3px 6px;
+      font-size: 12px; color: #ccc; cursor: default; }
+    .opt:hover { background: #2f3140; color: #fff; }
+    .opt.cur { color: #fff; font-weight: 600; }
+    .dlg .copy { cursor: pointer; }
+    .dlg .copy .pen { color: #f0b24a; }
+    /* Printing chooser: opens under the copy line that was clicked. */
+    .chooser { position: fixed; z-index: 2; width: 380px; max-width: calc(100vw - 16px); overflow-y: auto;
+      background: #26272d; border: 1px solid #4a4b54; border-radius: 6px; box-shadow: 0 8px 28px rgba(0,0,0,.65);
+      padding: 4px; color: #e8e8ea; }
+    .chooser .ch { padding: 4px 6px; font-size: 12px; color: #aaa; }
+    .chooser .opt { cursor: pointer; font-size: 13px; padding: 5px 8px; }
+    .dlg .opt { cursor: default; }
     @media (max-width: 760px) { .dlg .pv { display: none; } }
     .dlg .main > footer { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; padding: 10px 14px; }
     .dlg .main > footer .sp { flex: 1 1 auto; }
@@ -932,15 +946,21 @@
     hidePreview();
     const pv = { img: el('img', { alt: '', hidden: true }), cap: el('div', { class: 'cap muted' }, 'Hover a card or a copy to see it') };
     pv.img.addEventListener('error', () => { pv.img.hidden = true; });
-    pv.box = el('aside', { class: 'pv' }, pv.img, pv.cap);
+    pv.opts = el('div', {});
+    pv.box = el('aside', { class: 'pv' }, pv.img, pv.cap, pv.opts);
     const title = el('b', {}, 'Buy · ' + (s.deck ? s.deck.name : ''));
     const main = el('div', { class: 'main' });
     const dlg = el('div', { class: 'dlg buy', role: 'dialog', 'aria-modal': 'true' },
       el('header', {}, title, iconButton('close', 'Close (Esc)', closeBuy)), main);
     const modal = el('div', { class: 'modal' }, dlg);
-    const onKey = (e) => { if (e.key === 'Escape' && s.buy) { e.stopPropagation(); closeBuy(); } };
+    modal.addEventListener('mousedown', (e) => { if (s.buy && s.buy.chooser && !s.buy.chooser.contains(e.target)) closeChooser(); });
+    const onKey = (e) => {
+      if (e.key !== 'Escape' || !s.buy) return;
+      e.stopPropagation();
+      if (s.buy.chooser) closeChooser(); else closeBuy();
+    };
     document.addEventListener('keydown', onKey, true);
-    s.buy = { mode: 'mix', copyMode: 'exact', choice: new Map(), copy: new Map(), qty: new Map(),
+    s.buy = { mode: 'mix', copyMode: 'exact', choice: new Map(), copy: new Map(), qty: new Map(), pins: new Map(),
       phase: 'review', results: null, main, modal, pv, onKey };
     root.append(modal);
     renderBuy();
@@ -982,6 +1002,58 @@
     pvShow(c.image, `In your deck${c.set ? ' · ' + c.set.toUpperCase() : ''}${c.cn ? ' #' + c.cn : ''}${finish}`);
   }
 
+  const optionText = (o) => `${(o.set || '?').toUpperCase()} · ${o.condition} ${o.language}${o.foil ? ' foil' : ''} · ` +
+    `${SHOP_LABEL[o.shop]} · ${czk(o.priceCzk)} · ×${o.available}`;
+
+  // Every printing in stock for the card (the pane below the image): hover one to see it. Marks the ones in the plan.
+  function pvList(plan, set) {
+    const pv = state && state.buy && state.buy.pv;
+    if (!pv) return;
+    const inPlan = new Map(plan.taken.map(({ o, n }) => [offerKey(o), n]));
+    pv.opts.replaceChildren(el('h5', {}, `All printings in stock (${plan.pool.length})`),
+      ...plan.pool.map((o) => el('div', { class: 'opt' + (inPlan.has(offerKey(o)) ? ' cur' : ''), onmouseenter: () => pvOffer(o) },
+        (inPlan.has(offerKey(o)) ? `✔ ${inPlan.get(offerKey(o))}× ` : '') + optionText(o) + (set && o.set === set ? ' ⌖' : ''))));
+  }
+
+  function closeChooser() {
+    const b = state && state.buy;
+    if (b && b.chooser) { b.chooser.remove(); b.chooser = null; }
+  }
+
+  // Click on a copy line: choose which printing to buy instead of it.
+  function openChooser(name, plan, idx, anchor, set) {
+    const b = state.buy;
+    closeChooser();
+    const line = plan.taken[idx];
+    const pick = (o) => {
+      const pins = (b.pins.get(name) || []).slice();
+      const entry = { key: offerKey(o), n: line.n };
+      if (line.pin != null) pins[line.pin] = entry; else pins.push(entry);
+      b.pins.set(name, pins);
+      renderBuy();
+    };
+    const box = el('div', { class: 'chooser', role: 'listbox' },
+      el('div', { class: 'ch' }, `${line.n}× ${name}: choose the printing`));
+    if (line.pin != null) {
+      box.append(el('button', { class: 'opt', onclick: () => {
+        b.pins.set(name, (b.pins.get(name) || []).filter((_, i) => i !== line.pin));
+        renderBuy();
+      } }, 'Automatic (as the copy rule says)'));
+    }
+    for (const o of plan.pool) {
+      box.append(el('button', { class: 'opt' + (offerKey(o) === offerKey(line.o) ? ' cur' : ''), onclick: () => pick(o),
+        onmouseenter: () => pvOffer(o) }, (offerKey(o) === offerKey(line.o) ? '✔ ' : '') + optionText(o) + (set && o.set === set ? ' ⌖' : '')));
+    }
+    b.modal.append(box);
+    b.chooser = box;
+    const r = anchor.getBoundingClientRect();
+    const vw = window.innerWidth, vh = window.innerHeight;
+    box.style.maxHeight = Math.round(vh * 0.5) + 'px';
+    box.style.left = Math.max(8, Math.min(r.left, vw - box.offsetWidth - 8)) + 'px';
+    const h = box.offsetHeight;
+    box.style.top = (r.bottom + 4 + h > vh - 8 ? Math.max(8, r.top - h - 4) : r.bottom + 4) + 'px';
+  }
+
   // One plan per card still to buy, with the current shortcuts and per-card overrides (shop, copy rule, amount).
   function buyPlans() {
     const b = state.buy;
@@ -989,13 +1061,14 @@
       const name = row.c.name;
       const want = b.qty.has(name) ? b.qty.get(name) : need(row.c);
       const choice = b.choice.get(name) || b.mode, copy = b.copy.get(name) || b.copyMode;
-      return { row, name, want, plan: planCard(row.ev || {}, want, row.c.set, choice, copy) };
+      return { row, name, want, plan: planCard(row.ev || {}, want, row.c.set, choice, copy, b.pins.get(name)) };
     });
   }
 
   function renderBuy() {
     const b = state && state.buy;
     if (!b) return;
+    closeChooser();
     if (b.phase === 'review') renderBuyReview();
     else renderBuyResult();
   }
@@ -1003,9 +1076,10 @@
   function renderBuyReview() {
     const s = state, b = s.buy;
     const keep = b.main.querySelector('.body') ? b.main.querySelector('.body').scrollTop : 0;
+    b.pv.opts.replaceChildren(); // the list shown belonged to the plan before this change
     const plans = buyPlans();
     const totals = buyTotals(plans.map((p) => p.plan), SHOPS.map((sh) => sh.id));
-    const setMode = (m) => { b.mode = m; b.choice.clear(); renderBuy(); };
+    const setMode = (m) => { b.mode = m; b.choice.clear(); b.pins.clear(); renderBuy(); };
 
     const bar = el('div', { class: 'bar' },
       el('b', {}, 'Buy where?'),
@@ -1017,8 +1091,8 @@
         el('select', { onchange: (e) => { b.copyMode = e.target.value; b.copy.clear(); renderBuy(); } },
           el('option', { value: 'exact', selected: b.copyMode === 'exact' }, 'Deck\'s printing first'),
           el('option', { value: 'cheapest', selected: b.copyMode === 'cheapest' }, 'Always the cheapest'))),
-      b.qty.size ? el('button', { onclick: () => { b.qty.clear(); renderBuy(); }, title: 'Back to the amounts the deck needs' },
-        'Reset amounts') : '');
+      b.qty.size || b.pins.size ? el('button', { onclick: () => { b.qty.clear(); b.pins.clear(); renderBuy(); },
+        title: 'Back to the deck\'s amounts and automatic printings' }, 'Reset amounts & printings') : '');
 
     const setQty = (row, n) => {
       if (n === need(row.c)) b.qty.delete(row.c.name); else b.qty.set(row.c.name, n);
@@ -1029,6 +1103,7 @@
       const over = (b.choice.get(name) || b.mode) !== b.mode;
       const select = el('select', { onchange: (e) => {
         if (e.target.value === b.mode) b.choice.delete(name); else b.choice.set(name, e.target.value);
+        b.pins.delete(name);
         renderBuy();
       } }, ...MODES.map(([m, t]) => el('option', { value: m, selected: plan.choice === m }, m === 'mix' ? 'Cheapest' : t.replace('All ', ''))));
       const stepper = el('span', { class: 'step' + (want !== need(row.c) ? ' edited' : ''),
@@ -1051,13 +1126,15 @@
           el('button', { class: 'mini', onclick: () => { b.copy.set(name, 'exact'); renderBuy(); } }, 'Use deck\'s')));
       }
       // One line per copy taken; hovering it shows that very printing.
-      const copies = plan.taken.map(({ o, n }) => el('div', {
-        class: 'copy', onmouseenter: () => pvOffer(o),
-        title: 'Hover to see this copy',
-      }, `${n}× ${czk(o.priceCzk)} · ${o.condition}${o.foil ? ' foil' : ''} · ${(o.set || '?').toUpperCase()} · ${SHOP_LABEL[o.shop]}`));
+      const copies = plan.taken.map(({ o, n, pin }, idx) => el('div', {
+        class: 'copy', onmouseenter: () => { pvList(plan, row.c.set); pvOffer(o); },
+        onclick: (e) => openChooser(name, plan, idx, e.currentTarget, row.c.set),
+        title: 'Hover to see this copy and all printings in stock; click to choose another printing',
+      }, `${n}× ${czk(o.priceCzk)} · ${o.condition}${o.foil ? ' foil' : ''} · ${(o.set || '?').toUpperCase()} · ${SHOP_LABEL[o.shop]} `,
+      pin != null ? el('span', { class: 'pen', title: 'Chosen by you' }, '✎ ') : '', '▾'));
       tbody.append(el('tr', { class: plan.have ? '' : 'miss' },
         el('td', { class: 'q' }, stepper),
-        el('td', { onmouseenter: () => pvDeck(row.c) }, name, ...copies, ...notes),
+        el('td', { onmouseenter: () => { pvDeck(row.c); pvList(plan, row.c.set); } }, name, ...copies, ...notes),
         el('td', { class: over ? 'over' : '' }, select),
         el('td', { class: 'r' }, plan.have ? czk(plan.cost) : '—')));
     }

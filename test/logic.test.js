@@ -14,6 +14,7 @@ const evaluateOffers = get('evaluateOffers');
 const cheapestMix = get('cheapestMix');
 const previewPlacement = get('previewPlacement');
 const planCard = get('planCard');
+const offerKey = get('offerKey');
 const buyTotals = get('buyTotals');
 const shopItems = get('shopItems');
 const shopList = get('shopList');
@@ -261,4 +262,23 @@ test('shopList: copyable text with the total', () => {
     { id: 'y', qty: 1, priceCzk: 99.4, name: 'Mana Crypt', set: '', label: 'NM EN foil' },
   ]);
   assert.equal(text, '2x Sol Ring [C21] NM EN · 30 Kč\n1x Mana Crypt NM EN foil · 99 Kč\nTotal: 159 Kč');
+});
+
+test('planCard: copies picked by hand come first, the rest follows the copy rule; bad pins are ignored', () => {
+  const m10 = buyOffer('a', 10, 4, { set: 'm10' }), c21 = buyOffer('a', 25, 1, { set: 'c21' }), old = buyOffer('b', 60, 9, { set: 'lea' });
+  const evs = evsOf({ a: [m10, c21], b: [old] }, 3);
+  const pin = (o, n) => ({ key: offerKey(o), n });
+  // pick the pricey Alpha copy for 2 of the 3 wanted: the last one is the deck's printing (c21)
+  const p = planCard(evs, 3, 'c21', 'mix', 'exact', [pin(old, 2)]);
+  assert.deepEqual(plain(p.taken.map(({ o, n, pin }) => [o.set, n, pin])), [['lea', 2, 0], ['c21', 1, null]]);
+  assert.equal(p.cost, 145);
+  assert.equal(p.have, 3);
+  assert.equal(p.pool.length, 3);
+  // more than the listing has: the rest is filled automatically, and the pinned copies are not taken twice
+  const q = planCard(evs, 4, 'c21', 'mix', 'cheapest', [pin(c21, 3)]);
+  assert.deepEqual(plain(q.taken.map(({ o, n }) => [o.set, n])), [['c21', 1], ['m10', 3]]);
+  // a pin outside the chosen shop, or for a gone listing, changes nothing
+  assert.equal(planCard(evs, 2, 'c21', 'a', 'cheapest', [pin(old, 2)]).cost, 20);
+  assert.equal(planCard(evs, 2, 'c21', 'mix', 'cheapest', [{ key: 'x|gone', n: 1 }]).cost, 20);
+  assert.equal(planCard(evs, 1, 'c21', 'mix', 'cheapest', [pin(old, 5), pin(m10, 1)]).taken.length, 1); // want reached by the first pin
 });

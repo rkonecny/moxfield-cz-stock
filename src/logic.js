@@ -123,23 +123,47 @@ function previewPlacement(slot, panel, vw, vh) {
 
 // ---------- buying ----------
 
+// Identifies one shop listing (the item id where the shop gave one).
+function offerKey(o) {
+  return o.shop + '|' + (o.itemId || [o.set, o.condition, o.language, o.foil, o.priceCzk].join('/'));
+}
+
 // What to buy for one card. evs = each shop's evaluateOffers() result by shop id (missing ones skipped);
 // choice = 'mix' (cheapest copies at any shop) or one shop id; copy = 'exact' (the deck's printing first, if in
-// stock) or 'cheapest'. -> { choice, copy, have, cost, taken: [{ o, n }], missing, hasExact, cheapestCost, exactCost }
-// cheapestCost / exactCost: what the pick would cost with each copy rule, so the UI can say what the other saves.
-// available: copies the chosen shop(s) have in all, the most `want` can be raised to.
-function planCard(evs, want, set, choice, copy) {
+// stock) or 'cheapest'; pins = [{ key, n }]: copies the user picked by hand (offerKey), taken first (as far as
+// the listing has them), the rest follows the copy rule.
+// -> { choice, copy, have, cost, taken: [{ o, n, pin? }], missing, hasExact, cheapestCost, exactCost, available, pool }
+// taken[].pin = index into pins; cheapestCost / exactCost: what the whole pick would cost with each copy rule, so
+// the UI can say what the other saves; available: copies the chosen shop(s) have in all, the most `want` can be
+// raised to; pool: every matching listing of the chosen shop(s), cheapest first.
+function planCard(evs, want, set, choice, copy, pins) {
   const ids = choice === 'mix' ? Object.keys(evs) : [choice];
   const pool = ids.flatMap((id) => (evs[id] ? evs[id].fit : [])).sort(byPrice);
-  const cheapest = fillCheapest(pool, want);
+  const pinned = [], used = new Map();
+  let left = want, pinnedCost = 0;
+  (pins || []).forEach((p, pin) => {
+    const o = pool.find((x) => offerKey(x) === p.key);
+    if (!o || left <= 0) return;
+    const n = Math.min(p.n, o.available - (used.get(p.key) || 0), left);
+    if (!(n > 0)) return;
+    pinned.push({ o, n, pin });
+    used.set(p.key, (used.get(p.key) || 0) + n);
+    left -= n;
+    pinnedCost += n * o.priceCzk;
+  });
+  const rest = pool.map((o) => (used.has(offerKey(o)) ? { ...o, available: o.available - used.get(offerKey(o)) } : o))
+    .filter((o) => o.available > 0);
+  const cheapest = fillCheapest(rest, left);
   const hasExact = !!set && pool.some((o) => o.set === set);
   const exact = hasExact
-    ? fillCheapest([...pool.filter((o) => o.set === set), ...pool.filter((o) => o.set !== set)], want)
+    ? fillCheapest([...rest.filter((o) => o.set === set), ...rest.filter((o) => o.set !== set)], left)
     : cheapest;
   const picked = copy === 'cheapest' ? cheapest : exact;
+  const have = want - left + picked.have;
   return {
-    choice, copy, have: picked.have, cost: picked.cost, taken: picked.taken, missing: want - picked.have,
-    hasExact, cheapestCost: cheapest.cost, exactCost: exact.cost, available: pool.reduce((n, o) => n + o.available, 0),
+    choice, copy, have, cost: pinnedCost + picked.cost, taken: [...pinned, ...picked.taken], missing: want - have,
+    hasExact, cheapestCost: pinnedCost + cheapest.cost, exactCost: pinnedCost + exact.cost,
+    available: pool.reduce((n, o) => n + o.available, 0), pool,
   };
 }
 

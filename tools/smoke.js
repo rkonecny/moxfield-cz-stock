@@ -626,6 +626,53 @@ async function run(a, m) {
     return { cap: v.querySelector('.pv .cap').textContent, shown: !img.hidden, src: img.getAttribute('src') };`);
   console.log('  hover copy:', fmt(hov));
   check(hov && hov.shown && /Kč/.test(hov.cap) && /^https:/.test(hov.src || ''), 'hovering a copy shows its exact version in the pane');
+  // Hovering a copy lists every printing in stock for that card in the pane; clicking the line lets you choose one.
+  const dlgJs = `const v = document.getElementById('mcz-stock-host').shadowRoot.querySelector('.modal .buy');`;
+  const listed = await m.js(dlgJs + `
+    // a card with several printings in stock, so there is something to choose
+    for (const tr of v.querySelectorAll('tbody tr')) {
+      const line = tr.querySelector('.copy'); if (!line) continue;
+      line.dispatchEvent(new MouseEvent('mouseenter'));
+      const opts = v.querySelectorAll('.pv .opt');
+      if (opts.length >= 2) { tr.dataset.pick = '1'; return { name: tr.children[1].firstChild.textContent, n: opts.length,
+        head: v.querySelector('.pv h5').textContent, marked: [...opts].filter((o) => o.classList.contains('cur')).length }; }
+    }
+    return null;`);
+  console.log('  printings pane:', fmt(listed));
+  check(listed && listed.n >= 2 && listed.marked >= 1 && /All printings in stock/.test(listed.head),
+    `hovering a copy lists all printings in stock in the pane (${listed && listed.name}: ${listed && listed.n}, current marked)`);
+  const chosen = await m.js(dlgJs + `
+    const tr = v.querySelector('tbody tr[data-pick="1"]');
+    const before = { line: tr.querySelector('.copy').textContent, price: tr.querySelector('td.r').textContent };
+    tr.querySelector('.copy').click();
+    const box = v.getRootNode().querySelector('.chooser');
+    if (!box) return { before, error: 'no chooser' };
+    const opts = [...box.querySelectorAll('button.opt')];
+    const other = opts.find((o) => !o.classList.contains('cur'));
+    return { before, count: opts.length, otherText: other.textContent, token: (() => { other.dataset.go = '1'; return 1; })() };`);
+  console.log('  chooser:', fmt(chosen));
+  check(chosen && chosen.count >= 2, `clicking a copy line opens a chooser with its printings (${chosen && chosen.count})`);
+  if (a.screenshot) {
+    await m.js(`for (const e of document.querySelectorAll('body *')) {
+                  if (/You control your privacy/.test(e.textContent) && e.children.length &&
+                      getComputedStyle(e).position === 'fixed') e.style.display = 'none'; }`);
+  }
+  await screenshot('-chooser.png');
+  const after = await m.js(dlgJs + `
+    v.getRootNode().querySelector('.chooser button[data-go="1"]').click();
+    const tr = [...v.querySelectorAll('tbody tr')].find((r) => r.querySelector('.copy .pen'));
+    return tr ? { line: tr.querySelector('.copy').textContent, price: tr.querySelector('td.r').textContent,
+      chooser: !!v.getRootNode().querySelector('.chooser') } : null;`);
+  console.log('  after choosing:', fmt(after));
+  check(after && !after.chooser && /✎/.test(after.line), 'choosing a printing marks the line as chosen and closes the chooser');
+  await m.js(dlgJs + `v.querySelector('tbody tr .copy .pen').closest('.copy').click();`);
+  await sleep(100);
+  const esc = await m.js(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    const r = document.getElementById('mcz-stock-host').shadowRoot;
+    return { chooser: !!r.querySelector('.chooser'), dialog: !!r.querySelector('.modal') };`);
+  check(esc && !esc.chooser && esc.dialog, 'Esc closes the chooser first, the dialog stays');
+  await clickText('.buy button', 'Reset amounts & printings');
+  await sleep(100);
   await clickText('.buy .seg button', 'All Černý rytíř');
   await sleep(200);
   const crOnly = await buyState();
