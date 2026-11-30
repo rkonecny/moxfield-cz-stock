@@ -17,11 +17,14 @@ function moxfieldImage(card) {
 // sorted by name.
 function deckCards(deck) {
   const byName = new Map();
+  const cardsOf = (b) => Object.values((deck && deck.boards && deck.boards[b] && deck.boards[b].cards) || {});
+  // A companion is also kept in the sideboard (it starts the game there): don't count it twice.
+  const sideNames = new Set(cardsOf('sideboard').map((e) => e && e.card && e.card.name));
   for (const b of DECK_BOARDS) {
-    const board = deck && deck.boards && deck.boards[b];
-    for (const e of Object.values((board && board.cards) || {})) {
+    for (const e of cardsOf(b)) {
       const c = (e && e.card) || {};
       if (typeof c.name !== 'string' || !(e.quantity > 0)) continue;
+      if (b === 'companions' && sideNames.has(c.name)) continue;
       const prev = byName.get(c.name);
       if (prev) prev.qty += e.quantity;
       else byName.set(c.name, {

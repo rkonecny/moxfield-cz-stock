@@ -937,6 +937,7 @@
 
   // ---------- buying: review the plan in a large dialog, then fill the shops' carts ----------
 
+  const CART_FILL = false; // automatic cart filling doesn't work reliably yet (docs/BUY.md); copy the plan instead
   const SHOP_LABEL = Object.fromEntries(SHOPS.map((sh) => [sh.id, sh.label]));
   const MODES = [['mix', 'Cheapest mix'], ...SHOPS.map((sh) => [sh.id, 'All ' + sh.label])];
 
@@ -1142,8 +1143,21 @@
       el('thead', {}, el('tr', {}, el('th', {}, 'Copies'), el('th', {}, 'Card'), el('th', {}, 'Shop'), el('th', {}, 'Price'))), tbody));
 
     const perShop = SHOPS.map((sh) => `${sh.label}: ${totals.byShop[sh.id].copies} copies · ${czk(totals.byShop[sh.id].cost)}`);
-    const go = el('button', { class: 'go', disabled: totals.copies === 0, onclick: () => fillCarts(plans),
-      title: 'Adds these copies to the shops\' carts. You check out in the shops.' }, 'Add to shop carts');
+    // Filling the shops' carts automatically is switched off for now (CART_FILL); the plan is copied as text instead.
+    const named = plans.map((p) => ({ name: p.name, plan: p.plan }));
+    const cartText = () => SHOPS.map((sh) => {
+      const items = shopItems(named, sh.id);
+      return items.length ? `${sh.label}\n${shopList(items)}` : '';
+    }).filter(Boolean).join('\n\n');
+    const go = CART_FILL
+      ? el('button', { class: 'go', disabled: totals.copies === 0, onclick: () => fillCarts(plans),
+        title: 'Adds these copies to the shops\' carts. You check out in the shops.' }, 'Add to shop carts')
+      : el('button', { class: 'go', disabled: totals.copies === 0, onclick: (e) => {
+        const btn = e.currentTarget;
+        navigator.clipboard.writeText(cartText()).then(
+          () => { btn.textContent = 'Copied'; }, () => { btn.textContent = 'Copy failed'; });
+        setTimeout(() => { btn.textContent = 'Copy cart'; }, 2000);
+      }, title: 'Copies the plan as text, grouped by shop' }, 'Copy cart');
     const footer = el('footer', {},
       ...perShop.map((t) => el('span', {}, t)),
       el('span', {}, el('b', {}, 'Total: '), `${totals.copies} copies · ${czk(totals.cost)}`,

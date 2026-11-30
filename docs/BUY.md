@@ -49,6 +49,10 @@ Adapters must keep these ids on each copy (`productUid` / `articleId`).
 
 ## Status (branch `feature/buy-cards`)
 
+**Automatic cart filling is switched off** (`CART_FILL = false` in `src/content.js`): it did not work in the
+user's own Firefox. The dialog's main button is **Copy cart**, which copies the plan as text grouped by shop. The
+code below is kept for when filling is revisited (`npm run smoke -- --fill` needs `CART_FILL = true`).
+
 Built: adapters keep `itemId`; `planCard` / `buyTotals` / `shopItems` / `shopList` in `src/logic.js`;
 `fillCart` in `src/background.js`; the **Buy** dialog in `src/content.js`. Price rises and clamped quantities are
 read from the shops' own cart answers; failures give the copyable list.

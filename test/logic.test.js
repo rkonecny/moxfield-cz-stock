@@ -51,6 +51,17 @@ test('deckCards: adds up a card across boards, skips the maybeboard and empty en
   });
 });
 
+test('deckCards: a companion that is also in the sideboard is counted once', () => {
+  const entry = (name, quantity) => ({ quantity, card: { name, set: 'IKO', type_line: 'Creature' } });
+  const deck = { boards: {
+    companions: { cards: { a: entry('Lurrus of the Dream-Den', 1), b: entry('Jegantha', 1) } },
+    sideboard: { cards: { c: entry('Lurrus of the Dream-Den', 1) } },
+  } };
+  const qty = Object.fromEntries(deckCards(deck).cards.map((c) => [c.name, c.qty]));
+  // Lurrus is mirrored in the sideboard; Jegantha only exists as a companion, so it still counts
+  assert.deepEqual(plain(qty), { 'Jegantha': 1, 'Lurrus of the Dream-Den': 1 });
+});
+
 test('moxfieldImage: the image Moxfield shows for a printing, nothing for an odd id', () => {
   assert.equal(moxfieldImage({ id: 'loWKe', image_seq: 322882301 }), 'https://assets.moxfield.net/cards/card-loWKe-normal.webp?322882301');
   assert.equal(moxfieldImage({ id: 'loWKe' }), 'https://assets.moxfield.net/cards/card-loWKe-normal.webp');
