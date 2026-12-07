@@ -1,4 +1,4 @@
-/* Shop adapters against canned API responses (shapes as documented in docs/PLAN.md). */
+/* Shop adapters against canned API responses (shapes as documented in docs/DESIGN.md). */
 'use strict';
 
 const test = require('node:test');

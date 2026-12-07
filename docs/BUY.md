@@ -1,88 +1,81 @@
-# Buying the cards (feature spec, draft)
+# Buying the cards
 
-Goal: from the stock panel, turn the deck's needs into filled shop carts. The extension never pays or checks out;
-the user finishes in the shop's own cart.
+From the stock panel, turn the deck's needs into filled shop carts. The extension never pays or checks out:
+the user finishes in the shops' own carts.
 
-## Flow
+## The Buy dialog
 
-1. **Buy** button in the panel footer (next to the cheapest-mix totals).
-2. **Review step**: one row per card — shop, quantity, chosen copy, price — with live totals per shop and overall.
-3. **Allocation shortcuts**: *Cheapest mix* (default), *All from Černý rytíř*, *All from Najáda*, plus a per-row
-   override. Cards a shop lacks go to the other shop or are shown as missing. More shortcuts may follow.
-4. **Confirm**: stock and prices are re-fetched just before filling (cached results can be 1 h old), items are
-   added to each shop, and the result is reported per card: added / reduced / failed. Then each shop's cart opens.
+1. **Buy** (green, in the panel footer) opens a large dialog with one row per card: copies, card, shop, price,
+   and live totals per shop and overall. It works on the results already in the panel (they can be up to an hour
+   old; the shops report current prices and stock when the copies go in).
+2. Shop per card: *Cheapest mix* (default), *All from Černý rytíř*, *All from Najáda*, or a shop chosen per row.
+   Cards a shop lacks are shown as not covered.
+3. Copies: *Deck's printing first* (default) or *Always the cheapest*. When the deck's printing is dearer than
+   another copy, the row says by how much and offers the switch. **+ / −** buys more or fewer copies than the
+   deck needs.
+4. Hovering a card or copy shows that printing in the preview pane, with every printing in stock listed below
+   it; clicking a copy line picks that printing (marked ✎).
+5. **Copy cart** copies the plan as text, grouped by shop (Černý rytíř's part as a plain decklist,
+   "1 Brainstorm (DSC)", which its site can take in; Najáda's with condition and prices).
+6. **Add to shop carts** fills the carts (below), then reports per shop and card what was added, reduced (the
+   shop has fewer now), not added, or got more expensive. Each shop has **Show cart** (brings its tab forward)
+   and **Copy list**.
 
-## Decisions
+The plan is computed in `src/logic.js` (`planCard`, `buyTotals`, `shopItems`, `shopList`), the dialog is in
+`src/content.js`.
 
-- **Price rise since the check**: the item is still added, but flagged in the review/result.
-- **Which copy**: the deck's exact printing when it is in stock. If a cheaper copy exists (other printing),
-  the row says so (and by how much) so the user can switch.
-- **Partial automation**: if a shop's cart can't be filled automatically, that shop's part is offered as a
-  copyable list (and per-card links) instead. The other shop is still filled.
+## Filling the carts in shop tabs
 
-## Shop cart APIs (investigated 2026-11-29, read-only)
+A shop's cart belongs to the shop's page: Černý rytíř keeps the basket id in its page (localStorage and memory),
+and for a logged-in customer both shops tie the cart to a login token that only the page holds in memory
+(Černý rytíř: a Keycloak bearer token; Najáda: `authentication/authToken` in its Vuex store). So the copies are
+added inside the shop's own page, with the shop's own cart code:
 
-| | Černý rytíř | Najáda |
-|---|---|---|
-| Add | `POST eshop-api.cernyrytir.eu/api/public/basket/item/insert` `{basketUid, basketType:"STANDARD", productUid, quantity, eshopLang}` | `POST najada.games/api/v1/najada2/own-cart-items/bulk/` `{article, count}` per item; `GET own-cart-items/` reads the cart |
-| Item id | `internalCards[].productUid` (in search response) | `articles[].id` (in search response) |
-| Cart owner | anonymous `basketUid` in the shop's localStorage (`standard_basket_uuid`) | anonymous `sessionid` cookie |
+1. `content.js` sends `fillCart` per shop (both at once) to the background script.
+2. The background script opens the shop's cart page in a new tab next to the deck (not focused) and keeps a job
+   for that tab: `https://cernyrytir.cz/basket`, `https://www.najada.games/en/checkout/cart-contents`.
+3. `src/shop-tab.js` (extension side, on `cernyrytir.cz` and `www.najada.games`) asks for its tab's job
+   (`fillJobGet`; other tabs and frames get nothing) and hands it to `src/shop-page.js` in the page's own world.
+4. `src/shop-page.js` waits for the shop's app and then calls its store:
+   - Černý rytíř (Vue 3, Pinia): `useBasketStore.insertBasketItem('CZ', 'STANDARD', productUid, qty, 'INSERTED_AT')`
+     per item; the answer's `basketRecord.itemList` gives the quantity in the basket and the unit price.
+   - Najáda (Nuxt 2, Vuex): `dispatch('cart/insertItemToCartBulk', { articles: [{ id, count }] })`, item by item
+     if the shop refuses the whole list, then `cart/refreshCart`; the cart lines give `count` and
+     `effective_unit_price_czk`.
 
-Adapters must keep these ids on each copy (`productUid` / `articleId`).
+   The page uses its own basket, cookies and login, and shows the new cart at once.
+5. Exactly once: the page can reload itself while it starts, and every load asks again. The copies go in only
+   after the page says it is ready and the background script grants the job (`fillJobStart`, once per job).
+6. The results go back (`fillJobDone`) to the dialog. The tabs stay open for checking out. Limits: the shop's app
+   must start within about 20 s, and the whole fill must answer within 60 s.
 
-## Live test results (2026-11-29, in the browser pane; test carts emptied afterwards)
+The store and action names come from the shops' current front ends (found in their JavaScript bundles). If a
+shop rebuilds its site, filling fails with a message and *Copy list* still works.
 
-**Černý rytíř** — works.
-- `eshopLang` must be `"CZ"` (`"cs"` gives HTTP 500; so does any call on an unknown basket other than `insert`).
-- Inserting with a **brand-new `basketUid`** (any UUID we generate) creates the basket: response has
-  `basketItemOperationResult {operationType, requestedQuantity, actualQuantity, newAvailableQuantity}`.
-  Asking for more than is in stock is clamped (requested 99, actual 4), so partial fills are reported by the API.
-- Anonymous, no auth header needed. The shop stores its basket id in `localStorage.standard_basket_uuid` on
-  cernyrytir.cz, so to make the user *see* the filled basket a content script on cernyrytir.cz must write our
-  UUID there (or we insert into the id the page already has). Open: whether the page keeps a replaced id.
+## Site access
 
-**Najáda** — works.
-- `POST https://najada.games/api/v1/najada2/own-cart-items/bulk/` takes a JSON **array** `[{article, count}]`,
-  answers 201 with the cart items; `GET .../own-cart-items/` then shows them (session cookie). The API host is
-  `najada.games` (the `www.` host 404s). `POST .../own-cart-items/empty/` empties the cart (204).
-- Still open: whether Firefox sends the `sessionid` cookie on an *extension* request (needs a Firefox run).
+The scripts on the shops run only where Firefox lets the extension in. Firefox does not grant a site permission
+that an update adds to an installed extension (it does on a new install), and an extension can ask for one only
+from a click in its own page. So:
 
-## Status (branch `feature/buy-cards`)
+- before opening a shop tab, the background script checks `permissions.contains` for the cart page's site, and if
+  it is missing the result has an **Allow access** button;
+- after an install or update that lacks a site, the extension opens its page `src/grant.html` by itself;
+- that page lists the missing sites, and its **Allow access** button calls `permissions.request`, which shows
+  Firefox's own prompt.
 
-**Carts are filled from shop tabs** (2026-12-07). The first attempt (background requests, CART_FILL switched
-off on 2026-11-30) did not work in the user's own Firefox. The likely cause, from the shops' front-end code:
-a logged-in customer's cart follows a login token that only the shop page holds in memory (Černý rytíř: a
-Keycloak bearer token; Najáda: `authentication/authToken` in its Vuex store), so requests from the extension
-went to some anonymous cart instead.
+## Testing
 
-Now **Add to shop carts** opens each shop's cart page in a new tab next to the deck (both shops at once), and
-the copies are added *in that tab, through the shop's own cart code*:
-- `src/shop-tab.js` (extension side, on cernyrytir.cz and www.najada.games) asks the background script for the
-  tab's job and passes it to `src/shop-page.js` (the page's own world).
-- `src/shop-page.js` waits for the shop's app, then calls its store: Černý rytíř's Pinia `useBasketStore`
-  `.insertBasketItem('CZ', 'STANDARD', productUid, qty, 'INSERTED_AT')`; Najáda's Vuex
-  `cart/insertItemToCartBulk({ articles: [{ id, count }] })`, then `cart/refreshCart`. The page uses its own
-  basket id, cookies and login token, and shows the filled cart at once.
-- Exactly-once: the page may reload while it starts, and every load asks for the job again; the copies go in only
-  after the page is ready and the background script grants the job (`fillJobStart`, once per job).
-- The tabs stay open; the result view has **Show cart** (brings the tab forward) and **Copy list** per shop.
-  **Copy cart** in the review footer still copies the whole plan as text.
+- `npm test` covers the cart jobs in the background script (one job per tab, exactly once, errors, missing
+  access) and `src/shop-page.js` against fake stores of both shops.
+- `npm run smoke -- --fill` really fills the carts in a throwaway profile (anonymous carts): it keeps exactly one
+  copy per shop and refuses to fill anything other than 2 copies, then checks the shop tabs and empties both test
+  carts again, also when a check fails. Copies in a shop's cart are held back from other buyers for a while even
+  when nobody sees the cart, so keep live tests to 1–2 cards.
+- `npm run smoke -- --grant` takes `www.najada.games` away, checks that the access page lists it, clicks
+  **Allow access** and accepts Firefox's prompt.
+- A logged-in customer's cart can only be checked by hand in your own Firefox.
 
-Verified with `npm run smoke -- --fill` (throwaway profile, anonymous carts, exactly 2 copies: one per shop; the
-script refuses to fill anything bigger): both shops reported 1 of 1 copies in the cart. Copies in a cart are held
-back from other buyers for a while even when nobody sees the cart, so the script empties both test carts again,
-also when a check fails. Not yet verified: a logged-in customer's cart (needs the user's own Firefox).
-
-Plan helpers: `planCard` / `buyTotals` / `shopItems` / `shopList` in `src/logic.js`; price rises and clamped
-quantities are read from the shops' own answers; failures give the copyable list.
-
-Firefox does not grant a site permission that an update adds to an installed extension: `www.najada.games`
-(where `najada.games` redirects, and where the cart page is) came with this change, so the fill first checks
-`permissions.contains`. When a shop site is missing, the extension asks for it itself: its page `src/grant.html`
-lists the missing sites and its **Allow access** button calls `permissions.request` (Firefox shows its own
-prompt). The page opens by itself after an install or update that lacks a site, and from **Allow access** in the
-Buy result view. Checked with `npm run smoke -- --grant` (takes www.najada.games away, asks, accepts the prompt).
-
-Known limits: the shop page must load within about 20 s and answer within 60 s; the store names come from the
-shops' current front ends and will break if a shop rebuilds its site (then the result says so and the copy list
-remains).
+Test carts can be emptied with `POST https://najada.games/api/v1/najada2/own-cart-items/empty/` (with the
+browser's session) and `DELETE https://eshop-api.cernyrytir.eu/api/public/basket/<basketUid>/delete`
+(`basketUid` = `localStorage.standard_basket_uuid` on cernyrytir.cz).
