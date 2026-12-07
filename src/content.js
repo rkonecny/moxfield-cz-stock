@@ -937,7 +937,6 @@
 
   // ---------- buying: review the plan in a large dialog, then fill the shops' carts ----------
 
-  const CART_FILL = false; // automatic cart filling doesn't work reliably yet (docs/BUY.md); copy the plan instead
   const SHOP_LABEL = Object.fromEntries(SHOPS.map((sh) => [sh.id, sh.label]));
   const MODES = [['mix', 'Cheapest mix'], ...SHOPS.map((sh) => [sh.id, 'All ' + sh.label])];
 
@@ -1143,27 +1142,26 @@
       el('thead', {}, el('tr', {}, el('th', {}, 'Copies'), el('th', {}, 'Card'), el('th', {}, 'Shop'), el('th', {}, 'Price'))), tbody));
 
     const perShop = SHOPS.map((sh) => `${sh.label}: ${totals.byShop[sh.id].copies} copies · ${czk(totals.byShop[sh.id].cost)}`);
-    // Filling the shops' carts automatically is switched off for now (CART_FILL); the plan is copied as text instead.
+    // Main button: fill the carts in new shop tabs; "Copy cart" copies the plan as text, grouped by shop.
     const named = plans.map((p) => ({ name: p.name, plan: p.plan }));
     const cartText = () => SHOPS.map((sh) => {
       const items = shopItems(named, sh.id);
-      return items.length ? `${sh.label}\n${shopList(items)}` : '';
+      return items.length ? `${sh.label}\n${shopList(items, sh.id)}` : '';
     }).filter(Boolean).join('\n\n');
-    const go = CART_FILL
-      ? el('button', { class: 'go', disabled: totals.copies === 0, onclick: () => fillCarts(plans),
-        title: 'Adds these copies to the shops\' carts. You check out in the shops.' }, 'Add to shop carts')
-      : el('button', { class: 'go', disabled: totals.copies === 0, onclick: (e) => {
-        const btn = e.currentTarget;
-        navigator.clipboard.writeText(cartText()).then(
-          () => { btn.textContent = 'Copied'; }, () => { btn.textContent = 'Copy failed'; });
-        setTimeout(() => { btn.textContent = 'Copy cart'; }, 2000);
-      }, title: 'Copies the plan as text, grouped by shop' }, 'Copy cart');
+    const go = el('button', { class: 'go', disabled: totals.copies === 0, onclick: () => fillCarts(plans),
+      title: 'Opens each shop in a new tab and adds these copies to its cart there. You check out in the shops.' }, 'Add to shop carts');
+    const copyAll = el('button', { disabled: totals.copies === 0, onclick: (e) => {
+      const btn = e.currentTarget;
+      navigator.clipboard.writeText(cartText()).then(
+        () => { btn.textContent = 'Copied'; }, () => { btn.textContent = 'Copy failed'; });
+      setTimeout(() => { btn.textContent = 'Copy cart'; }, 2000);
+    }, title: 'Copies the plan as text, grouped by shop' }, 'Copy cart');
     const footer = el('footer', {},
       ...perShop.map((t) => el('span', {}, t)),
       el('span', {}, el('b', {}, 'Total: '), `${totals.copies} copies · ${czk(totals.cost)}`,
         el('span', { class: 'muted' }, ' + shipping'),
         totals.missing > 0 ? el('span', { class: 'some' }, ` · ⚠ ${totals.missing} not covered`) : ''),
-      el('span', { class: 'sp' }), el('button', { onclick: closeBuy }, 'Close'), go);
+      el('span', { class: 'sp' }), el('button', { onclick: closeBuy }, 'Close'), copyAll, go);
     b.main.replaceChildren(bar, el('div', { class: 'split' }, body, b.pv.box), footer);
     body.scrollTop = keep;
   }
@@ -1172,12 +1170,13 @@
   async function fillCarts(plans) {
     const s = state, b = s.buy;
     b.phase = 'filling';
-    b.main.replaceChildren(el('p', { class: 'muted', style: 'padding:14px' }, 'Adding to the shops\' carts…'));
+    b.main.replaceChildren(el('p', { class: 'muted', style: 'padding:14px' },
+      'Opening the shops in new tabs and adding the copies to their carts there…'));
     const named = plans.map((p) => ({ name: p.name, plan: p.plan }));
-    b.results = [];
-    for (const shop of SHOPS) {
+    // Both shops at once, each in its own tab; results keep the shops' order.
+    b.results = (await Promise.all(SHOPS.map(async (shop) => {
       const items = shopItems(named, shop.id);
-      if (!items.length) continue;
+      if (!items.length) return null;
       const sendable = items.filter((i) => i.id);
       // Several lines can name one shop item (the same card taken twice): one request line each.
       const merged = [...sendable.reduce((m, i) => m.set(i.id, m.has(i.id) ? { ...m.get(i.id), qty: m.get(i.id).qty + i.qty } : { ...i }), new Map()).values()];
@@ -1189,8 +1188,8 @@
         } catch (e) { res = { ok: false, error: String((e && e.message) || e) }; }
         if (!res) res = { ok: false, error: 'No answer from the extension' };
       }
-      b.results.push({ shop, items, merged, res });
-    }
+      return { shop, items, merged, res };
+    }))).filter(Boolean);
     if (state !== s || s.buy !== b) return;
     b.phase = 'done';
     renderBuy();
@@ -1220,25 +1219,31 @@
       const total = r.items.reduce((n, i) => n + i.qty, 0);
       const failed = !r.res.ok;
       const copy = el('button', { onclick: (e) => {
-        navigator.clipboard.writeText(shopList(r.items)).then(
+        navigator.clipboard.writeText(shopList(r.items, r.shop.id)).then(
           () => { e.target.textContent = 'Copied'; }, () => { e.target.textContent = 'Copy failed'; });
       }, title: 'Copy this shop\'s part of the plan as text' }, 'Copy list');
-      const open = r.res.cartUrl && !failed
-        ? el('a', { class: 'linkbtn', href: r.res.cartUrl, target: '_blank', rel: 'noopener' }, 'Open cart')
+      // The shop's tab stays open (also after a failure, to see what happened there): bring it forward.
+      const open = Number.isInteger(r.res.tabId)
+        ? el('button', { onclick: () => { browser.runtime.sendMessage({ type: 'showTab', tabId: r.res.tabId }).catch(() => {}); } }, 'Show cart')
+        : '';
+      const allow = r.res.needsAccess
+        ? el('button', { class: 'go', onclick: () => { browser.runtime.sendMessage({ type: 'grantAccess' }).catch(() => {}); } }, 'Allow access')
         : '';
       return el('div', { class: 'shop' },
         el('h4', {}, r.shop.label + ' — ',
           failed ? el('span', { class: 'err' }, 'could not fill the cart')
             : el('span', { class: problems.length ? 'some' : 'ok' }, `${added} of ${total} copies in the cart`)),
-        failed ? el('div', { class: 'err' }, r.res.error + '. Use the list to add them yourself.') : '',
+        failed ? el('div', { class: 'err' }, r.res.needsAccess
+          ? r.res.error + '. Click Allow access, allow it in Firefox, then add to the carts again (or use the list).'
+          : r.res.error + '. Use the list to add them yourself.') : '',
         problems.length ? el('ul', {}, ...problems.map((t) => el('li', { class: 'some' }, t))) : '',
-        el('div', { class: 'acts' }, open, copy));
+        el('div', { class: 'acts' }, allow, open, copy));
     });
     if (!blocks.length) blocks.push(el('p', { class: 'muted', style: 'padding:14px' }, 'Nothing to add.'));
     b.main.replaceChildren(
       el('div', { class: 'body' }, ...blocks,
         el('p', { class: 'muted', style: 'padding:10px 14px' },
-          'Nothing is bought yet: check the carts and pay in the shops. If a cart looks empty, reload the shop page.')),
+          'Nothing is bought yet: the shops are open in new tabs, check the carts and pay there.')),
       el('footer', {}, el('span', { class: 'sp' }), el('button', { onclick: closeBuy }, 'Close')));
   }
 

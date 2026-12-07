@@ -49,23 +49,40 @@ Adapters must keep these ids on each copy (`productUid` / `articleId`).
 
 ## Status (branch `feature/buy-cards`)
 
-**Automatic cart filling is switched off** (`CART_FILL = false` in `src/content.js`): it did not work in the
-user's own Firefox. The dialog's main button is **Copy cart**, which copies the plan as text grouped by shop. The
-code below is kept for when filling is revisited (`npm run smoke -- --fill` needs `CART_FILL = true`).
+**Carts are filled from shop tabs** (2026-12-07). The first attempt (background requests, CART_FILL switched
+off on 2026-11-30) did not work in the user's own Firefox. The likely cause, from the shops' front-end code:
+a logged-in customer's cart follows a login token that only the shop page holds in memory (Černý rytíř: a
+Keycloak bearer token; Najáda: `authentication/authToken` in its Vuex store), so requests from the extension
+went to some anonymous cart instead.
 
-Built: adapters keep `itemId`; `planCard` / `buyTotals` / `shopItems` / `shopList` in `src/logic.js`;
-`fillCart` in `src/background.js`; the **Buy** dialog in `src/content.js`. Price rises and clamped quantities are
-read from the shops' own cart answers; failures give the copyable list.
+Now **Add to shop carts** opens each shop's cart page in a new tab next to the deck (both shops at once), and
+the copies are added *in that tab, through the shop's own cart code*:
+- `src/shop-tab.js` (extension side, on cernyrytir.cz and www.najada.games) asks the background script for the
+  tab's job and passes it to `src/shop-page.js` (the page's own world).
+- `src/shop-page.js` waits for the shop's app, then calls its store: Černý rytíř's Pinia `useBasketStore`
+  `.insertBasketItem('CZ', 'STANDARD', productUid, qty, 'INSERTED_AT')`; Najáda's Vuex
+  `cart/insertItemToCartBulk({ articles: [{ id, count }] })`, then `cart/refreshCart`. The page uses its own
+  basket id, cookies and login token, and shows the filled cart at once.
+- Exactly-once: the page may reload while it starts, and every load asks for the job again; the copies go in only
+  after the page is ready and the background script grants the job (`fillJobStart`, once per job).
+- The tabs stay open; the result view has **Show cart** (brings the tab forward) and **Copy list** per shop.
+  **Copy cart** in the review footer still copies the whole plan as text.
 
-How the carts are filled (verified in Firefox with `npm run smoke -- --fill`, which adds one card per shop to the
-throwaway profile's carts, reads them back through the shops' own pages and empties them again):
-- **Najáda**: the background script POSTs to the bulk endpoint with the browser's cookies; the cart is the one the
-  user's Najáda tab shows.
-- **Černý rytíř**: the shop keeps its basket id in its page (localStorage + memory), so the copies are added *from
-  a cernyrytir.cz tab* (`src/cr-basket.js`) to whichever basket that page uses: an open tab if there is one,
-  otherwise a background tab the extension opens and closes. The page reloads itself a few times after opening, so
-  the tab keeps getting the job until it reports back (top frame, one tab only: copies are never added twice).
-- Cached offers from before item ids existed are ignored (`CACHE_VERSION`), which was one cause of "nothing added".
+Verified with `npm run smoke -- --fill` (throwaway profile, anonymous carts, exactly 2 copies: one per shop; the
+script refuses to fill anything bigger): both shops reported 1 of 1 copies in the cart. Copies in a cart are held
+back from other buyers for a while even when nobody sees the cart, so the script empties both test carts again,
+also when a check fails. Not yet verified: a logged-in customer's cart (needs the user's own Firefox).
 
-Known limits: logged-in customers (their cart follows a token held by the shop's page, so items may go to an
-anonymous cart; use *Copy list*); the Černý rytíř page must load for the fill to run (45 s limit).
+Plan helpers: `planCard` / `buyTotals` / `shopItems` / `shopList` in `src/logic.js`; price rises and clamped
+quantities are read from the shops' own answers; failures give the copyable list.
+
+Firefox does not grant a site permission that an update adds to an installed extension: `www.najada.games`
+(where `najada.games` redirects, and where the cart page is) came with this change, so the fill first checks
+`permissions.contains`. When a shop site is missing, the extension asks for it itself: its page `src/grant.html`
+lists the missing sites and its **Allow access** button calls `permissions.request` (Firefox shows its own
+prompt). The page opens by itself after an install or update that lacks a site, and from **Allow access** in the
+Buy result view. Checked with `npm run smoke -- --grant` (takes www.najada.games away, asks, accepts the prompt).
+
+Known limits: the shop page must load within about 20 s and answer within 60 s; the store names come from the
+shops' current front ends and will break if a shop rebuilds its site (then the result says so and the copy list
+remains).

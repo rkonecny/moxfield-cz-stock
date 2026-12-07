@@ -275,6 +275,14 @@ test('shopList: copyable text with the total', () => {
   assert.equal(text, '2x Sol Ring [C21] NM EN · 30 Kč\n1x Mana Crypt NM EN foil · 99 Kč\nTotal: 159 Kč');
 });
 
+test('shopList: Černý rytíř gets a plain decklist', () => {
+  const text = shopList([
+    { id: 'x', qty: 1, priceCzk: 49, name: 'DSC-C Brainstorm', set: 'dsc', label: 'NM EN' },
+    { id: 'y', qty: 2, priceCzk: 30, name: 'Sol Ring', set: '', label: 'NM EN' },
+  ], 'cernyrytir');
+  assert.equal(text, '1 Brainstorm (DSC)\n2 Sol Ring');
+});
+
 test('planCard: copies picked by hand come first, the rest follows the copy rule; bad pins are ignored', () => {
   const m10 = buyOffer('a', 10, 4, { set: 'm10' }), c21 = buyOffer('a', 25, 1, { set: 'c21' }), old = buyOffer('b', 60, 9, { set: 'lea' });
   const evs = evsOf({ a: [m10, c21], b: [old] }, 3);

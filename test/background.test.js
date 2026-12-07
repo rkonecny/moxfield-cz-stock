@@ -12,17 +12,16 @@ const EXT_ID = 'test@ext';
 function fakeBrowser(initial = {}) {
   const data = { ...initial };
   let listener = null;
-  const tabs = { open: [], created: [], removed: [], sendMessage: async () => { throw new Error('no receiver'); } };
+  const tabs = { created: [], removed: [], updated: [] };
   return {
     data, tabs,
     send: (msg, sender = { id: EXT_ID }) => listener(msg, sender),
     browser: {
       runtime: { id: EXT_ID, onMessage: { addListener: (fn) => { listener = fn; } } },
       tabs: {
-        query: async () => tabs.open,
-        sendMessage: (id, msg) => tabs.sendMessage(id, msg),
         create: async (opts) => { tabs.created.push(opts); return { id: 7 }; },
         remove: async (id) => { tabs.removed.push(id); },
+        update: async (id, props) => { tabs.updated.push([id, props]); return { id }; },
       },
       storage: { local: {
         get: async (key) => (key == null ? { ...data } : key in data ? { [key]: data[key] } : {}),
@@ -117,64 +116,6 @@ test('errors are passed on with the retry flag and are not cached', async () => 
 // ---------- carts ----------
 
 const UID = '11111111-2222-3333-4444-555555555555';
-const insertOk = (url, init) => {
-  const b = JSON.parse(init.body);
-  return { json: { status: 'OK', basketRecord: { itemList: [{ productUid: b.productUid, quantity: b.quantity, unitPrice: 10 }] } } };
-};
-
-test('fillCart: rejects other extensions\' items, unknown shops and bad items without calling a shop', async () => {
-  const bg = start({}, insertOk);
-  assert.match((await bg.send({ type: 'fillCart', shop: 'nope', items: [] })).error, /Unknown shop/);
-  assert.match((await bg.send({ type: 'fillCart', shop: 'cernyrytir', items: [] })).error, /Nothing to add/);
-  assert.match((await bg.send({ type: 'fillCart', shop: 'cernyrytir', items: [{ id: 'p', qty: 0 }] })).error, /Nothing to add/);
-  assert.equal(await bg.send({ type: 'fillCart', shop: 'cernyrytir', items: [{ id: 'p', qty: 1 }] }, { id: 'other' }), undefined);
-  assert.equal(bg.calls.length, 0);
-});
-
-test('fillCart: Černý rytíř is filled by an open shop tab, which answers with the results', async () => {
-  const bg = start({}, insertOk);
-  bg.tabs.open = [{ id: 3 }, { id: 4 }];
-  const asked = [];
-  bg.tabs.sendMessage = async (id, msg) => {
-    asked.push([id, msg.type]);
-    if (id === 3) throw new Error('no receiver'); // e.g. a tab from before an update: the next one is tried
-    return { results: [{ id: 'p1', qty: 2, added: 2, priceCzk: 10 }] };
-  };
-  const res = await bg.send({ type: 'fillCart', shop: 'cernyrytir', items: [{ id: 'p1', qty: 2 }] });
-  assert.equal(res.ok, true);
-  assert.equal(res.cartUrl, 'https://cernyrytir.cz/basket');
-  assert.deepEqual(plain(res.results), [{ id: 'p1', qty: 2, added: 2, priceCzk: 10 }]);
-  assert.deepEqual(plain(asked), [[3, 'crRun'], [4, 'crRun']]);
-  assert.equal(bg.tabs.created.length, 0);
-  assert.equal(bg.calls.length, 0); // the background itself sends nothing to the shop
-});
-
-test('fillCart: without a shop tab, a background tab takes the job once, reports back and is closed', async () => {
-  const bg = start({}, insertOk);
-  const pending = bg.send({ type: 'fillCart', shop: 'cernyrytir', items: [{ id: 'p1', qty: 1 }] });
-  await tick(); await tick();
-  assert.equal(bg.tabs.created.length, 1);
-  assert.equal(bg.tabs.created[0].active, false);
-  assert.match(bg.tabs.created[0].url, /cernyrytir\.cz/);
-  const from = (tab, frameId = 0) => ({ id: EXT_ID, tab: { id: tab }, frameId });
-  assert.deepEqual(plain(await bg.send({ type: 'crJobGet' }, from(7, 3))), { items: null }); // an iframe never gets it
-  assert.deepEqual(plain(await bg.send({ type: 'crJobGet' }, from(7))), { items: [{ id: 'p1', qty: 1 }] });
-  assert.deepEqual(plain(await bg.send({ type: 'crJobGet' }, from(9))), { items: null }); // another tab gets nothing
-  // the shop's page reloaded itself: the same tab asks again and still gets the job
-  assert.deepEqual(plain(await bg.send({ type: 'crJobGet' }, from(7))), { items: [{ id: 'p1', qty: 1 }] });
-  await bg.send({ type: 'crJobDone', results: [{ id: 'p1', qty: 1, added: 1, priceCzk: 10 }] });
-  const res = await pending;
-  assert.equal(res.ok, true);
-  assert.equal(res.results[0].added, 1);
-  assert.deepEqual(plain(bg.tabs.removed), [7]);
-  assert.equal(bg.data.crJob, undefined);
-});
-
-test('crJobGet: a stale job is not handed out', async () => {
-  const bg = start({ crJob: { items: [{ id: 'p', qty: 1 }], at: Date.now() - 2 * 60 * 1000 } });
-  assert.deepEqual(plain(await bg.send({ type: 'crJobGet' }, { id: EXT_ID, tab: { id: 7 }, frameId: 0 })), { items: null });
-});
-
 test('cached offers from before item ids existed are ignored and fetched again', async () => {
   const bg = start({ 'cache:najada:sol ring': { offers: [{ shop: 'najada', priceCzk: 1, available: 1 }], cachedAt: Date.now() } });
   const res = await bg.send({ type: 'search', shop: 'najada', name: 'Sol Ring' });
@@ -184,12 +125,80 @@ test('cached offers from before item ids existed are ignored and fetched again',
   assert.equal(bg.data['cache:najada:sol ring'].v, 2);
 });
 
-test('fillCart: Najáda goes through its own adapter', async () => {
-  const bg = start({}, (url, init) => init.method === 'POST'
-    ? { status: 201, json: { items: [{ article: { id: 'a1' }, count: 1, effective_unit_price_czk: '9' }] } }
-    : { json: { items: [] } });
-  const res = await bg.send({ type: 'fillCart', shop: 'najada', items: [{ id: 'a1', qty: 1 }] });
+test('fillCart: rejects other extensions\' items, unknown shops and bad items without opening a tab', async () => {
+  const bg = start();
+  assert.match((await bg.send({ type: 'fillCart', shop: 'nope', items: [] })).error, /Unknown shop/);
+  assert.match((await bg.send({ type: 'fillCart', shop: 'cernyrytir', items: [] })).error, /Nothing to add/);
+  assert.match((await bg.send({ type: 'fillCart', shop: 'cernyrytir', items: [{ id: 'p', qty: 0 }] })).error, /Nothing to add/);
+  assert.equal(await bg.send({ type: 'fillCart', shop: 'cernyrytir', items: [{ id: 'p', qty: 1 }] }, { id: 'other' }), undefined);
+  assert.equal(bg.tabs.created.length, 0);
+  assert.equal(bg.calls.length, 0);
+});
+
+const deckTab = { id: EXT_ID, tab: { id: 2, index: 4 }, frameId: 0 };
+const from = (tab, frameId = 0) => ({ id: EXT_ID, tab: { id: tab }, frameId });
+
+test('fillCart: opens the shop next to the deck, the tab takes the job once and reports back; the tab stays open', async () => {
+  const bg = start();
+  const pending = bg.send({ type: 'fillCart', shop: 'cernyrytir', items: [{ id: 'p1', qty: 1, priceCzk: 5 }] }, deckTab);
+  await tick(); await tick();
+  assert.deepEqual(plain(bg.tabs.created), [{ url: 'https://cernyrytir.cz/basket', active: false, openerTabId: 2, index: 5 }]);
+  assert.deepEqual(plain(await bg.send({ type: 'fillJobGet' }, from(7, 3))), { items: null }); // an iframe never gets it
+  assert.deepEqual(plain(await bg.send({ type: 'fillJobGet' }, from(9))), { items: null });    // nor another tab
+  assert.deepEqual(plain(await bg.send({ type: 'fillJobGet' }, from(7))), { items: [{ id: 'p1', qty: 1 }] });
+  // the page reloaded itself before adding: it asks again and still gets the job
+  assert.deepEqual(plain(await bg.send({ type: 'fillJobGet' }, from(7))), { items: [{ id: 'p1', qty: 1 }] });
+  assert.equal(await bg.send({ type: 'fillJobStart' }, from(9)), false);
+  assert.equal(await bg.send({ type: 'fillJobStart' }, from(7)), true);
+  // once the copies are going in, no reload or second load runs the job again
+  assert.equal(await bg.send({ type: 'fillJobStart' }, from(7)), false);
+  assert.deepEqual(plain(await bg.send({ type: 'fillJobGet' }, from(7))), { items: null });
+  await bg.send({ type: 'fillJobDone', results: [{ id: 'p1', qty: 1, added: 1, priceCzk: 10 }] }, from(9)); // ignored
+  await bg.send({ type: 'fillJobDone', results: [{ id: 'p1', qty: 1, added: 1, priceCzk: 10 }] }, from(7));
+  const res = await pending;
   assert.equal(res.ok, true);
-  assert.deepEqual(plain(res.results), [{ id: 'a1', qty: 1, added: 1, priceCzk: 9 }]);
-  assert.match(res.cartUrl, /najada\.games/);
+  assert.equal(res.tabId, 7);
+  assert.equal(res.cartUrl, 'https://cernyrytir.cz/basket');
+  assert.deepEqual(plain(res.results), [{ id: 'p1', qty: 1, added: 1, priceCzk: 10 }]);
+  assert.deepEqual(plain(bg.tabs.removed), []);
+  assert.equal(bg.calls.length, 0); // the background itself sends nothing to the shop
+});
+
+test('fillCart: a page that fails reports the error, with the tab to look at', async () => {
+  const bg = start();
+  const pending = bg.send({ type: 'fillCart', shop: 'najada', items: [{ id: 'a1', qty: 1 }] }, deckTab);
+  await tick(); await tick();
+  assert.match(bg.tabs.created[0].url, /^https:\/\/www\.najada\.games\//);
+  assert.equal(await bg.send({ type: 'fillJobStart' }, from(7)), true);
+  await bg.send({ type: 'fillJobDone', error: 'the shop page did not start' }, from(7));
+  const res = await pending;
+  assert.equal(res.ok, false);
+  assert.equal(res.tabId, 7);
+  assert.match(res.error, /Najáda: the shop page did not start/);
+});
+
+test('showTab brings the shop tab forward', async () => {
+  const bg = start();
+  assert.equal(await bg.send({ type: 'showTab', tabId: 7 }), true);
+  assert.equal(await bg.send({ type: 'showTab', tabId: 'x' }), false);
+  assert.deepEqual(plain(bg.tabs.updated), [[7, { active: true }]]);
+});
+
+test('fillCart: without Firefox\'s permission for the shop\'s cart page, it says how to allow it and opens nothing', async () => {
+  const bg = start();
+  const asked = [];
+  bg.browser.permissions = { contains: async (p) => { asked.push(p); return false; } };
+  const res = await bg.send({ type: 'fillCart', shop: 'najada', items: [{ id: 'a1', qty: 1 }] }, deckTab);
+  assert.equal(res.ok, false);
+  assert.equal(res.needsAccess, true);
+  assert.match(res.error, /not allowed the extension on www\.najada\.games/);
+  assert.deepEqual(plain(asked), [{ origins: ['https://www.najada.games/*'] }]);
+  assert.equal(bg.tabs.created.length, 0);
+});
+
+test('grantAccess opens the extension\'s page that asks Firefox for the shop sites', async () => {
+  const bg = start();
+  bg.browser.runtime.getURL = (p) => 'moz-extension://x/' + p;
+  assert.equal(await bg.send({ type: 'grantAccess' }), true);
+  assert.deepEqual(plain(bg.tabs.created), [{ url: 'moz-extension://x/src/grant.html' }]);
 });

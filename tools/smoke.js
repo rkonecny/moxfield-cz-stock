@@ -3,7 +3,7 @@
  *
  * Talks to Firefox over its built-in Marionette protocol with Node's own `net` module, so it needs no
  * Selenium, geckodriver or npm packages. Uses a throwaway Firefox profile, never your own.
- *   node tools/smoke.js [deck_url] [--screenshot out.png] [--show] [--rows] [--timeout 180]
+ *   node tools/smoke.js [deck_url] [--screenshot out.png] [--show] [--rows] [--timeout 180] [--grant] [--fill]
  *   (or: npm run smoke -- [options])
  */
 'use strict';
@@ -57,7 +57,8 @@ function launch(profile, headless) {
   const args = ['--marionette', '-no-remote', '-profile', profile];
   if (headless) args.push('--headless');
   const log = process.env.MCZ_FF_LOG ? fs.openSync(process.env.MCZ_FF_LOG, 'w') : 'ignore';
-  const ff = spawn(FIREFOX, args, { stdio: ['ignore', log, log] });
+  // System access lets --grant read the extension's internal id and see Firefox's own permission prompt.
+  const ff = spawn(FIREFOX, args, { stdio: ['ignore', log, log], env: { ...process.env, MOZ_REMOTE_ALLOW_SYSTEM_ACCESS: '1' } });
   ff.on('error', (e) => { ff.failed = `could not start ${FIREFOX} (${e.message}); set FIREFOX=/path/to/firefox`; });
   return ff;
 }
@@ -190,6 +191,51 @@ async function run(a, m) {
     if (!cond) fails.push(what);
   };
 
+  // --grant: a fresh install has every shop site, so no access page opens by itself; with one site taken away,
+  // the extension's access page lists it and its button asks Firefox (the prompt itself is Firefox's own UI).
+  if (a.grant) {
+    const handles = (r) => (r && r.value !== undefined ? r.value : r);
+    check(handles(await m.cmd('WebDriver:GetWindowHandles')).length === 1, 'a fresh install with all sites opens no access page');
+    await m.cmd('Marionette:SetContext', { value: 'chrome' });
+    const uuids = JSON.parse(await m.js(`return Services.prefs.getStringPref('extensions.webextensions.uuids');`));
+    await m.cmd('Marionette:SetContext', { value: 'content' });
+    const page = `moz-extension://${uuids['{ea617dee-6864-402b-adb6-bbac1e845a96}']}/src/grant.html`;
+    await m.cmd('WebDriver:Navigate', { url: page });
+    await sleep(500);
+    const all = await m.js(`return { sites: document.getElementById('sites').innerText, status: document.getElementById('status').innerText };`);
+    console.log('  access page with every site allowed:', fmt(all));
+    check(/Done/.test(all.status) && !all.sites.trim(), 'the access page says everything is allowed');
+    const removed = (await m.cmd('WebDriver:ExecuteAsyncScript', { script: `const done = arguments[arguments.length - 1];
+      (window.wrappedJSObject || window).browser.permissions.remove({ origins: ['https://www.najada.games/*'] }).then((r) => done(r), (e) => done(String(e)));`, args: [] })).value;
+    console.log('  took www.najada.games away:', removed);
+    await m.cmd('WebDriver:Navigate', { url: page });
+    await sleep(500);
+    const one = await m.js(`return { sites: document.getElementById('sites').innerText.trim(), button: !document.getElementById('allow').hidden };`);
+    console.log('  access page now:', fmt(one));
+    check(one.sites === 'www.najada.games' && one.button, 'the access page lists the missing site with its Allow button');
+    const btn = (await m.cmd('WebDriver:FindElement', { using: 'css selector', value: '#allow' })).value;
+    await m.cmd('WebDriver:ElementClick', { id: btn['element-6066-11e4-a52e-4f735466cecf'] || btn.ELEMENT || Object.values(btn)[0] });
+    await sleep(1000);
+    await m.cmd('Marionette:SetContext', { value: 'chrome' });
+    const prompt = await m.js(`const n = document.querySelector('#addon-webext-permissions-notification, popupnotification[id*="webext-permissions"]');
+      return n ? { id: n.id, text: n.textContent.replace(/\\s+/g, ' ').trim().slice(0, 200) } : null;`);
+    await m.cmd('Marionette:SetContext', { value: 'content' });
+    const after = await m.js(`return document.getElementById('status').innerText;`);
+    console.log('  Firefox prompt:', fmt(prompt), '| page status:', fmt(after));
+    check(prompt && !/did not|Error/i.test(after), 'clicking Allow access shows Firefox\'s own permission prompt');
+    if (prompt) { // accept it, as the user would
+      await m.cmd('Marionette:SetContext', { value: 'chrome' });
+      await m.js(`document.getElementById('addon-webext-permissions-notification').button.click();`);
+      await m.cmd('Marionette:SetContext', { value: 'content' });
+      await sleep(1000);
+      const granted = await m.js(`return document.getElementById('status').innerText;`);
+      console.log('  after allowing:', fmt(granted));
+      check(/Done/.test(granted), 'after Allow in Firefox\'s prompt the page says the carts can be filled');
+    }
+    console.log('RESULT:', fails.length ? `FAIL (${fails.length})` : 'OK');
+    return fails.length ? 1 : 0;
+  }
+
   const screenshot = async (suffix) => {
     if (!a.screenshot) return;
     const png = (await m.cmd('WebDriver:TakeScreenshot', { full: false })).value;
@@ -308,6 +354,13 @@ async function run(a, m) {
       }
       return { names, footer: v.querySelector('footer').textContent };`);
     console.log('  kept:', fmt(kept));
+    // Copies in a shop's cart are held back from other buyers for a while: never put more than 2 in.
+    const copies = (kept.footer.match(/Total:\s*(\d+) copies/) || [])[1];
+    if (copies !== '2') {
+      check(false, `the plan to fill is exactly 2 copies (one per shop), found ${copies}: not filling`);
+      console.log('RESULT: FAIL');
+      return 1;
+    }
     await clickText('.buy button', 'Add to shop carts');
     const tFill = now();
     let text = '';
@@ -320,39 +373,72 @@ async function run(a, m) {
     console.log(`  fill took ${(now() - tFill).toFixed(1)}s`);
     console.log('  result view:\n    ' + text.replace(/\n/g, '\n    '));
 
-    // The user's view: the shops' own pages in the same browser.
-    await m.cmd('WebDriver:Navigate', { url: 'https://najada.games/api/v1/najada2/own-cart-items/' });
-    const na = await m.js(`const t = document.body.innerText;
-      const sub = t.match(/subtotal_czk\\s+([\\d.]+)/);
-      return { subtotal: sub ? parseFloat(sub[1]) : null, text: sub ? '' : t.slice(0, 150) };`);
-    console.log('  Najáda cart as the browser sees it:', fmt(na));
-    check(na && na.subtotal > 0, 'the Najáda cart the extension filled is the browser\'s cart (subtotal ' + (na && na.subtotal) + ' Kč)');
-    await m.cmd('WebDriver:Navigate', { url: 'https://najada.games/' });
-    const emptied = (await m.cmd('WebDriver:ExecuteAsyncScript', { script: `const done = arguments[arguments.length - 1];
-      fetch('https://najada.games/api/v1/najada2/own-cart-items/empty/', { method: 'POST', credentials: 'include' })
-        .then((r) => done(r.status), (e) => done(String(e)));`, args: [] })).value;
-    console.log('  emptied the Najáda test cart:', emptied);
+    // The user's view: the shop tabs the extension opened (they stay open) show the filled carts.
+    // Whatever goes wrong below, the test carts are emptied again (copies in a cart are held for a while).
+    const val = (r) => (r && r.value !== undefined ? r.value : r);
+    const shopTabs = {};
+    let na = null, cr = null, crUid = null;
+    try {
+      const deckTab = val(await m.cmd('WebDriver:GetWindowHandle'));
+      const tabs = val(await m.cmd('WebDriver:GetWindowHandles')).filter((h) => h !== deckTab);
+      for (const h of tabs) {
+        await m.cmd('WebDriver:SwitchToWindow', { handle: h, focus: false });
+        const host = await m.js('return location.hostname;');
+        shopTabs[/cernyrytir/.test(host) ? 'cr' : 'na'] = h;
+      }
+      console.log('  shop tabs opened:', Object.keys(shopTabs).join(', ') || 'none');
+      check(shopTabs.cr && shopTabs.na, 'the extension opened a tab for each shop and left it open');
 
-    await m.cmd('WebDriver:Navigate', { url: 'https://cernyrytir.cz/' });
-    let cr = null;
-    for (let i = 0; i < 40; i++) {
-      await sleep(500);
-      cr = await m.js(`return { uid: localStorage.getItem('standard_basket_uuid'),
-        basket: [...document.querySelectorAll('button')].map((b) => b.innerText.trim()).filter((t) => /\\d+\\s*Kč/.test(t)) };`);
-      if (cr && cr.basket.some((t) => !/^0\s*Kč$/.test(t))) break;
-    }
-    if (cr && cr.uid) {
-      const got = (await m.cmd('WebDriver:ExecuteAsyncScript', { script: `const done = arguments[arguments.length - 1];
-        fetch('https://eshop-api.cernyrytir.eu/api/public/basket/get?eshop_lang=CZ&basket_sort=INSERTED_AT&reserve=false', { method: 'POST',
-          headers: { 'content-type': 'application/json' }, body: JSON.stringify({ basketUid: arguments[0], basketType: 'STANDARD' }) })
-          .then(async (r) => done(r.status + ' ' + (await r.text()).slice(0, 300)), (e) => done(String(e)));`, args: [cr.uid] })).value;
-      console.log('  basket the page uses, asked from the API:', got);
-    }
-    console.log('  Černý rytíř page as the browser sees it:', fmt(cr));
-    check(cr && cr.basket.some((t) => !/^0\s*Kč$/.test(t)), 'the Černý rytíř basket the extension filled is the one the shop page shows');
-    if (cr && cr.uid) {
-      await m.cmd('WebDriver:ExecuteAsyncScript', { script: `const done = arguments[arguments.length - 1];
-        fetch('https://eshop-api.cernyrytir.eu/api/public/basket/' + arguments[0] + '/delete', { method: 'DELETE' }).then(() => done(1), () => done(0));`, args: [cr.uid] }).catch(() => {});
+      if (shopTabs.na) {
+        await m.cmd('WebDriver:SwitchToWindow', { handle: shopTabs.na, focus: true });
+        for (let i = 0; i < 30; i++) { // the cart page lists each article with a link to its card
+          na = await m.js(`let lines = -1;
+            try { lines = window.wrappedJSObject.document.querySelector('#__nuxt').__vue__.$store.state.cart.cart.items.length; } catch (e) { /* not started */ }
+            return { url: location.href, lines, text: (document.querySelector('main') || document.body).innerText.replace(/\\s+/g, ' ').slice(0, 200) };`);
+          if (na && na.lines > 0) break;
+          await sleep(500);
+        }
+        console.log('  Najáda tab:', fmt(na));
+        check(na && na.lines > 0, 'the Najáda tab shows the copies in its cart');
+      }
+      if (shopTabs.cr) {
+        await m.cmd('WebDriver:SwitchToWindow', { handle: shopTabs.cr, focus: true });
+        for (let i = 0; i < 30; i++) {
+          cr = await m.js(`return { uid: localStorage.getItem('standard_basket_uuid'),
+            basket: [...document.querySelectorAll('button')].map((b) => b.innerText.trim()).filter((t) => /^\\d[\\d\\s]*Kč$/.test(t)) };`);
+          if (cr && cr.uid) crUid = cr.uid;
+          if (cr && cr.basket.some((t) => !/^0\s*Kč$/.test(t))) break;
+          await sleep(500);
+        }
+        console.log('  Černý rytíř tab:', fmt(cr));
+        check(cr && cr.basket.some((t) => !/^0\s*Kč$/.test(t)), 'the Černý rytíř tab shows the copies in its basket (without a reload)');
+      }
+    } catch (e) {
+      check(false, 'looking at the shop tabs: ' + e.message);
+    } finally {
+      // the Najáda cart: same site as the API, with the browser's session cookie
+      try {
+        await m.cmd('WebDriver:Navigate', { url: 'https://najada.games/' });
+        const left = val(await m.cmd('WebDriver:ExecuteAsyncScript', { script: `const done = arguments[arguments.length - 1];
+          fetch('https://najada.games/api/v1/najada2/own-cart-items/empty/', { method: 'POST', credentials: 'include' })
+            .then(async () => { const r = await fetch('https://najada.games/api/v1/najada2/own-cart-items/', { credentials: 'include' }); done((await r.json()).items.length); },
+              (e) => done(String(e)));`, args: [] }));
+        console.log('  emptied the Najáda test cart, items left:', left);
+        check(left === 0, 'the Najáda test cart is empty again');
+      } catch (e) { check(false, 'emptying the Najáda test cart: ' + e.message); }
+      // the Černý rytíř basket: its id is in the shop's localStorage
+      try {
+        await m.cmd('WebDriver:Navigate', { url: 'https://cernyrytir.cz/' });
+        const uid = crUid || await m.js(`return localStorage.getItem('standard_basket_uuid');`);
+        if (uid) {
+          const del = val(await m.cmd('WebDriver:ExecuteAsyncScript', { script: `const done = arguments[arguments.length - 1];
+            fetch('https://eshop-api.cernyrytir.eu/api/public/basket/' + arguments[0] + '/delete', { method: 'DELETE' }).then((r) => done(r.status), (e) => done(String(e)));`, args: [uid] }));
+          console.log('  deleted the Černý rytíř test basket:', del);
+          check(del >= 200 && del < 300, 'the Černý rytíř test basket is deleted again');
+        } else {
+          check(false, 'the Černý rytíř basket id was not found, so the test basket was not deleted');
+        }
+      } catch (e) { check(false, 'deleting the Černý rytíř test basket: ' + e.message); }
     }
     console.log('RESULT:', fails.length ? `FAIL (${fails.length})` : 'OK');
     return fails.length ? 1 : 0;
@@ -772,6 +858,7 @@ async function main() {
       show: { type: 'boolean', default: false }, // show the Firefox window instead of headless
       timeout: { type: 'string', default: '180' },
       rows: { type: 'boolean', default: false }, // print every result row
+      grant: { type: 'boolean', default: false }, // check the page that asks Firefox for missing shop sites
       fill: { type: 'boolean', default: false }, // really fill the shops' carts (one card each), check them, empty them again
     },
   });

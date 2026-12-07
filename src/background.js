@@ -1,5 +1,5 @@
 /* Background script: does all shop requests for the content script (content scripts are bound by CORS),
- * with a 1-hour cache in storage.local so reopening a deck is instant, and fills the shops' carts. */
+ * with a 1-hour cache in storage.local so reopening a deck is instant, and has the shops' carts filled from shop tabs. */
 'use strict';
 
 const SHOPS = { cernyrytir, najada };
@@ -26,58 +26,74 @@ cachePrune().catch(() => {});
 
 // ---------- carts ----------
 
-// Černý rytíř keeps the anonymous basket's id inside its own page (localStorage + memory), so the extension
-// can't pick the basket from here: src/cr-basket.js, running on cernyrytir.cz, adds the copies to whatever
-// basket that page uses. An open cernyrytir.cz tab does it; otherwise a background tab is opened for it.
-const CR_JOB_KEY = 'crJob';          // { items, at }: what a freshly opened shop tab should add
-const CR_JOB_TTL_MS = 60 * 1000;
-const CR_JOB_TIMEOUT_MS = 45 * 1000;
-let crWaiter = null;                 // resolves when the shop tab reports back
+// The carts are filled from a shop tab the extension opens next to the deck: src/shop-tab.js (extension side)
+// and src/shop-page.js (the page's own world) add the copies with the shop's own cart code, so a logged-in
+// customer's cart (which follows a token only the page has) and the page's basket are the ones filled,
+// and the tab then shows the filled cart. The tab stays open for the user to check out.
+const FILL_TIMEOUT_MS = 60 * 1000;
+const fillJobs = new Map();          // tabId -> { items, started, resolve }
+const opening = new Set();           // tabs being opened: their jobs aren't registered until tabs.create answers
 
-async function crFill(items) {
-  const shop = SHOPS.cernyrytir;
-  for (const t of await browser.tabs.query({ url: 'https://cernyrytir.cz/*' }).catch(() => [])) {
-    try {
-      const res = await browser.tabs.sendMessage(t.id, { type: 'crRun', items });
-      if (res && Array.isArray(res.results)) return { ok: true, results: res.results, cartUrl: shop.cartUrl };
-    } catch (e) { /* no content script in that tab (e.g. opened before an update): try the next */ }
-  }
-  const reported = new Promise((resolve) => { crWaiter = resolve; });
-  await browser.storage.local.set({ [CR_JOB_KEY]: { items, at: Date.now() } });
-  let tab = null;
-  try {
-    tab = await browser.tabs.create({ url: shop.cartUrl, active: false });
-    const res = await Promise.race([reported, new Promise((r) => setTimeout(() => r(null), CR_JOB_TIMEOUT_MS))]);
-    if (!res) return { ok: false, error: 'The Černý rytíř page did not answer in time' };
-    return { ok: true, results: res.results, cartUrl: shop.cartUrl };
-  } finally {
-    crWaiter = null;
-    await browser.storage.local.remove(CR_JOB_KEY).catch(() => {});
-    if (tab) browser.tabs.remove(tab.id).catch(() => {});
-  }
-}
-
-// The tab we opened asks for its job when its page loads. The shop's page may navigate a few times first
-// (each load starts the content script again), so the tab keeps getting the job until it reports back;
-// only the top frame of one tab ever gets it, so the copies are never added twice.
-async function crJobGet(sender) {
-  if (!sender || !sender.tab || sender.frameId !== 0) return { items: null };
-  const got = await browser.storage.local.get(CR_JOB_KEY);
-  const job = got[CR_JOB_KEY];
-  if (!job || !(Date.now() - job.at < CR_JOB_TTL_MS)) return { items: null };
-  if (job.tabId == null) await browser.storage.local.set({ [CR_JOB_KEY]: { ...job, tabId: sender.tab.id } });
-  else if (job.tabId !== sender.tab.id) return { items: null };
-  return { items: job.items };
-}
-
-async function fillCart(shopId, items) {
+async function tabFill(shopId, items, from) {
   const shop = SHOPS[shopId];
+  // The scripts that fill the cart run only where Firefox lets the extension in. A site permission added in an
+  // update (www.najada.games) is not granted by itself: without it the tab would just sit there.
+  const host = new URL(shop.cartUrl).hostname;
+  if (browser.permissions && !(await browser.permissions.contains({ origins: [`https://${host}/*`] }).catch(() => true))) {
+    return { ok: false, needsAccess: true, error: `Firefox has not allowed the extension on ${host} yet` };
+  }
+  let resolve;
+  const reported = new Promise((r) => { resolve = r; });
+  let tab;
+  const open = (async () => {
+    const opts = { url: shop.cartUrl, active: false };
+    if (from && from.tab) { opts.openerTabId = from.tab.id; opts.index = from.tab.index + 1; }
+    tab = await browser.tabs.create(opts);
+    fillJobs.set(tab.id, { items, started: false, resolve });
+  })();
+  const settled = open.catch(() => {});
+  opening.add(settled);
+  try { await open; } finally { opening.delete(settled); }
+  try {
+    const res = await Promise.race([reported, new Promise((r) => setTimeout(() => r(null), FILL_TIMEOUT_MS))]);
+    if (!res) return { ok: false, error: `The ${shop.label} tab did not answer in time (look at that tab)`, tabId: tab.id };
+    if (res.error) return { ok: false, error: `${shop.label}: ${res.error}`, tabId: tab.id };
+    return { ok: true, results: res.results, cartUrl: shop.cartUrl, tabId: tab.id };
+  } finally {
+    fillJobs.delete(tab.id);
+  }
+}
+
+// Only the top frame of the tab opened for a job gets it.
+async function fillJob(sender) {
+  if (!sender || !sender.tab || sender.frameId !== 0) return null;
+  await Promise.all([...opening]);
+  return fillJobs.get(sender.tab.id) || null;
+}
+
+// The page that asks Firefox for the missing shop sites (src/grant.html): opened after an install or update
+// that lacks one, and from "Allow access" in the Buy dialog.
+const GRANT_PAGE = 'src/grant.html';
+async function missingAccess() {
+  const out = [];
+  for (const o of browser.runtime.getManifest().host_permissions || []) {
+    if (!(await browser.permissions.contains({ origins: [o] }))) out.push(o);
+  }
+  return out;
+}
+const openGrantPage = () => browser.tabs.create({ url: browser.runtime.getURL(GRANT_PAGE) });
+if (browser.runtime.onInstalled) {
+  browser.runtime.onInstalled.addListener(async () => {
+    try { if ((await missingAccess()).length) await openGrantPage(); } catch (e) { /* asked again from the Buy dialog */ }
+  });
+}
+
+async function fillCart(shopId, items, from) {
   const ok = Array.isArray(items) && items.length > 0 && items.every((it) =>
     it && typeof it.id === 'string' && it.id && Number.isInteger(it.qty) && it.qty > 0);
   if (!ok) return { ok: false, error: 'Nothing to add' };
   try {
-    if (shopId === 'cernyrytir') return await crFill(items);
-    return { ok: true, results: await shop.addToCart(items), cartUrl: shop.cartUrl };
+    return await tabFill(shopId, items.map((it) => ({ id: it.id, qty: it.qty })), from);
   } catch (e) {
     return { ok: false, error: String((e && e.message) || e) };
   }
@@ -103,16 +119,31 @@ browser.runtime.onMessage.addListener(async (msg, sender) => {
       return { ok: false, error: String(e.message || e), retry: !!e.retry };
     }
   }
-  if (msg && msg.type === 'crJobGet') return crJobGet(sender).catch(() => ({ items: null }));
-  if (msg && msg.type === 'crJobDone') {
-    if (crWaiter && Array.isArray(msg.results)) crWaiter({ results: msg.results });
+  if (msg && msg.type === 'fillJobGet') {
+    const job = await fillJob(sender);
+    return { items: job && !job.started ? job.items : null };
+  }
+  if (msg && msg.type === 'fillJobStart') { // the page is ready: the copies go in now, once
+    const job = await fillJob(sender);
+    if (!job || job.started) return false;
+    job.started = true;
+    return true;
+  }
+  if (msg && msg.type === 'fillJobDone') {
+    const job = await fillJob(sender);
+    if (job && job.started) job.resolve(Array.isArray(msg.results) ? { results: msg.results } : { error: String(msg.error || 'failed') });
     return undefined;
   }
   if (msg && msg.type === 'fillCart') {
-    if (!Object.hasOwn(SHOPS, msg.shop) || typeof SHOPS[msg.shop].addToCart !== 'function') {
-      return { ok: false, error: 'Unknown shop ' + msg.shop };
-    }
-    return fillCart(msg.shop, msg.items);
+    if (!Object.hasOwn(SHOPS, msg.shop)) return { ok: false, error: 'Unknown shop ' + msg.shop };
+    return fillCart(msg.shop, msg.items, sender);
+  }
+  if (msg && msg.type === 'grantAccess') {
+    try { await openGrantPage(); return true; } catch (e) { return false; }
+  }
+  if (msg && msg.type === 'showTab') { // "Show cart" in the result: bring the filled shop tab forward
+    if (!Number.isInteger(msg.tabId)) return false;
+    try { await browser.tabs.update(msg.tabId, { active: true }); return true; } catch (e) { return false; }
   }
   return undefined;
 });

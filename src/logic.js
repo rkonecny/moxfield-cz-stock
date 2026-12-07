@@ -204,8 +204,12 @@ function shopItems(plans, shop) {
   return items;
 }
 
-// A list to copy: "2x Sol Ring [C21] NM EN · 30 Kč", then the total.
-function shopList(items) {
+// A list to copy: "2x Sol Ring [C21] NM EN · 30 Kč", then the total. Černý rytíř gets a plain
+// decklist ("2 Sol Ring (C21)"), without its "DSC-C " name prefix, prices or total.
+function shopList(items, shop) {
+  if (shop === 'cernyrytir') {
+    return items.map((i) => `${i.qty} ${i.name.replace(/^[A-Z0-9]{2,5}-[A-Z0-9]{1,3}\s+/, '')}${i.set ? ' (' + i.set.toUpperCase() + ')' : ''}`).join('\n');
+  }
   const kc = (n) => Math.round(n) + ' Kč';
   const lines = items.map((i) => `${i.qty}x ${i.name}${i.set ? ' [' + i.set.toUpperCase() + ']' : ''} ${i.label} · ${kc(i.priceCzk)}`);
   const total = items.reduce((s, i) => s + i.qty * i.priceCzk, 0);

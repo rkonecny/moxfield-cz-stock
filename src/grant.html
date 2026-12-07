@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Moxfield CZ Stock: shop access</title>
+  <link rel="icon" href="../icons/icon.svg">
+  <style>
+    body { font: 15px/1.5 system-ui, sans-serif; max-width: 34rem; margin: 3rem auto; padding: 0 1rem; color: #222; }
+    h1 { font-size: 1.3rem; }
+    ul { padding-left: 1.2rem; }
+    button { font: inherit; padding: .5rem 1.2rem; border: 0; border-radius: 6px; background: #2e7d32; color: #fff; cursor: pointer; }
+    .ok { color: #2e7d32; font-weight: 600; }
+    .err { color: #b3261e; }
+  </style>
+</head>
+<body>
+  <h1>Moxfield CZ Stock needs access to the shops</h1>
+  <p>To fill your carts, the extension works in the shops' own pages. Firefox has not allowed it on:</p>
+  <ul id="sites"></ul>
+  <p><button id="allow" type="button">Allow access</button></p>
+  <p id="status" aria-live="polite"></p>
+  <script src="grant.js"></script>
+</body>
+</html>
